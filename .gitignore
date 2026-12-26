@@ -1,0 +1,21 @@
+.venv/
+.browser_profile/
+.spotdown_profile/
+.spotdown_profile_*/
+__pycache__/
+playlists.txt
+.env
+watcher_state.json
+watcher.log
+logs.txt
+watcher.lock
+worker.lock
+browser.lock
+state.lock
+watcher_console.log
+*.log.1
+*.tmp
+.pytest_cache/
+Новые песни.txt
+Старые песни.txt
+Скачанные песни.txt
