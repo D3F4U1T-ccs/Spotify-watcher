@@ -1,22 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""
-Exportify -> плейлисты Spotify в терминале и TXT-файле.
-
-Что делает программа:
-  1. В фоновом режиме (headless) открывает https://exportify.net/.
-  2. Нажимает «Get Started». Если вход в Spotify ещё не выполнялся,
-     один раз открывает обычное окно браузера для входа. Если в файле
-     .env указаны SPOTIFY_EMAIL и SPOTIFY_PASSWORD, программа сначала
-     попробует войти автоматически.
-  3. Показывает пронумерованный список плейлистов: название, количество
-     треков и ссылку на плейлист.
-  4. Спрашивает: взять номера из settings.ini (allowed = 1, 2, 3)
-     или выбрать вручную (свой вариант).
-  5. Получает треки выбранных плейлистов и перезаписывает один и тот же
-     файл playlists.txt рядом со скриптом: плейлист, внутри — песни
-     (название и ссылка).
-"""
 
 from __future__ import annotations
 
@@ -33,10 +15,6 @@ import requests
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
-# --------------------------------------------------------------------------
-# Константы
-# --------------------------------------------------------------------------
-
 BASE_DIR = Path(__file__).resolve().parent
 PROFILE_DIR = BASE_DIR / ".browser_profile"
 
@@ -45,56 +23,44 @@ SPOTIFY_API = "https://api.spotify.com/v1"
 
 HEADLESS_WAIT_SECONDS = 25
 try:
-    LOGIN_WAIT_SECONDS = max(5, int(os.environ.get("EXPORTIFY_LOGIN_WAIT", "600")))  # 10 минут на вход вручную
+    LOGIN_WAIT_SECONDS = max(5, int(os.environ.get("SPOTYSYNC_LOGIN_WAIT") or os.environ.get("EXPORTIFY_LOGIN_WAIT", "600")))
 except ValueError:
     LOGIN_WAIT_SECONDS = 600
 HTTP_TIMEOUT = 30
 
-# --------------------------------------------------------------------------
-# Цвета и консоль
-# --------------------------------------------------------------------------
-
 if os.name == "nt":
-    os.system("")  # включает ANSI-цвета в командной строке Windows
+    os.system("")
     try:
         import ctypes
 
-        ctypes.windll.kernel32.SetConsoleTitleW("Exportify — плейлисты Spotify")
+        ctypes.windll.kernel32.SetConsoleTitleW("SpotySync — плейлисты Spotify")
     except Exception:
         pass
 
 USE_COLOR = bool(getattr(sys.stdout, "isatty", lambda: False)()) and not os.environ.get("NO_COLOR")
-
 
 def paint(code: str, text: str) -> str:
     if not USE_COLOR:
         return text
     return f"\033[{code}m{text}\033[0m"
 
-
 def bold(text: str) -> str:
     return paint("1", text)
-
 
 def dim(text: str) -> str:
     return paint("2", text)
 
-
 def red(text: str) -> str:
     return paint("31", text)
-
 
 def green(text: str) -> str:
     return paint("32", text)
 
-
 def yellow(text: str) -> str:
     return paint("33", text)
 
-
 def cyan(text: str) -> str:
     return paint("36", text)
-
 
 def setup_console() -> None:
     for stream in (sys.stdout, sys.stderr):
@@ -103,14 +69,11 @@ def setup_console() -> None:
         except Exception:
             pass
 
-
 def clear_screen() -> None:
     if sys.stdout.isatty():
         os.system("cls" if os.name == "nt" else "clear")
 
-
 def plural(n: int, forms: tuple[str, str, str]) -> str:
-    """plural(5, ('трек', 'трека', 'треков')) -> 'треков'"""
     n = abs(n) % 100
     n1 = n % 10
     if 11 <= n <= 19:
@@ -121,50 +84,32 @@ def plural(n: int, forms: tuple[str, str, str]) -> str:
         return forms[1]
     return forms[2]
 
-
 def tracks_word(n: int) -> str:
-    return f"{n} {plural(n, ('трек', 'трека', 'треков'))}"
-
+    return f"{n} {plural(n, ('track', 'tracks', 'tracks'))}"
 
 def playlists_word(n: int) -> str:
-    return f"{n} {plural(n, ('плейлист', 'плейлиста', 'плейлистов'))}"
-
+    return f"{n} {plural(n, ('playlist', 'playlist', 'playlists'))}"
 
 def songs_word(n: int) -> str:
-    return f"{n} {plural(n, ('песня', 'песни', 'песен'))}"
-
-
-# --------------------------------------------------------------------------
-# Ошибки
-# --------------------------------------------------------------------------
-
+    return f"{n} {plural(n, ('song', 'songs', 'песен'))}"
 
 class UserCancelled(Exception):
     pass
 
-
 class TokenExpired(Exception):
     pass
-
 
 class ApiError(Exception):
     pass
 
-
-# --------------------------------------------------------------------------
-# Модели данных
-# --------------------------------------------------------------------------
-
-
 @dataclass
 class Playlist:
-    number: int          # номер в общем списке (с 1)
+    number: int
     name: str
     url: str
     tracks_total: int
-    kind: str            # "playlist" | "liked" | "albums"
+    kind: str
     playlist_id: str
-
 
 @dataclass
 class Track:
@@ -172,17 +117,7 @@ class Track:
     artists: str
     url: str
 
-
-# --------------------------------------------------------------------------
-# Браузер: открытие Exportify
-# --------------------------------------------------------------------------
-
-
 def launch_browser(playwright, headless: bool):
-    """Запускает Chrome с отдельным профилем в папке проекта.
-
-    Профиль хранит сессию Spotify, поэтому вход нужен только один раз.
-    """
     options = dict(
         user_data_dir=str(PROFILE_DIR),
         headless=headless,
@@ -205,10 +140,8 @@ def launch_browser(playwright, headless: bool):
             or "Executable doesn't exist" in message
             or "Chromium distribution" in message
         ):
-            # Chrome не установлен — пробуем встроенный Chromium от Playwright.
             return playwright.chromium.launch_persistent_context(**options)
         raise
-
 
 def rows_count(page) -> int:
     try:
@@ -216,9 +149,7 @@ def rows_count(page) -> int:
     except PlaywrightError:
         return 0
 
-
 def click_get_started(page) -> bool:
-    """Нажимает кнопку «Get Started», если она видна."""
     try:
         button = page.locator("#loginButton")
         if button.count() and button.first.is_visible():
@@ -235,9 +166,7 @@ def click_get_started(page) -> bool:
         pass
     return False
 
-
 def is_login_page(page) -> bool:
-    """Определяет страницу входа Spotify."""
     try:
         url = page.url or ""
     except PlaywrightError:
@@ -246,7 +175,6 @@ def is_login_page(page) -> bool:
         return False
     path = url.split("accounts.spotify.com", 1)[1].split("?", 1)[0].lower()
     return "/login" in path or "/signup" in path or "/error" in path
-
 
 def error_text(page) -> str:
     try:
@@ -257,12 +185,7 @@ def error_text(page) -> str:
         pass
     return ""
 
-
 def wait_for_state(page, timeout_seconds: int, detect_login: bool) -> str:
-    """Ждёт загрузки таблицы Exportify.
-
-    Возвращает: "ready" | "login" | "error" | "closed" | "timeout".
-    """
     deadline = time.monotonic() + timeout_seconds
     login_seen_at = 0.0
     while time.monotonic() < deadline:
@@ -276,10 +199,6 @@ def wait_for_state(page, timeout_seconds: int, detect_login: bool) -> str:
                 page.wait_for_timeout(400)
                 return "ready"
             if detect_login and is_login_page(page):
-                # Не спешим: при живых cookie Spotify может на секунду
-                # показать страницу accounts.spotify.com и сразу вернуть
-                # на Exportify. Считаем вход нужным, только если страница
-                # входа держится несколько секунд.
                 now = time.monotonic()
                 if login_seen_at == 0.0:
                     login_seen_at = now
@@ -290,13 +209,12 @@ def wait_for_state(page, timeout_seconds: int, detect_login: bool) -> str:
             if error_text(page):
                 return "error"
         except PlaywrightError:
-            pass  # страница сейчас переходит на другой адрес
+            pass
         try:
             page.wait_for_timeout(350)
         except PlaywrightError:
             return "closed"
     return "timeout"
-
 
 SCRAPE_JS = """
 () => {
@@ -313,7 +231,6 @@ SCRAPE_JS = """
 }
 """
 
-
 def classify_playlist(url: str, name: str) -> tuple[str, str]:
     if "/collection/tracks" in url:
         return "liked", "liked_songs"
@@ -324,15 +241,12 @@ def classify_playlist(url: str, name: str) -> tuple[str, str]:
         return "playlist", match.group(1)
     return "playlist", ""
 
-
 def scrape_playlists(page) -> list[Playlist]:
     raw = page.evaluate(SCRAPE_JS)
     playlists: list[Playlist] = []
     for index, item in enumerate(raw, start=1):
         name = (item.get("name") or "").strip() or "Без названия"
         url = (item.get("url") or "").strip()
-        # «1,234 tracks» / «1 234» / «1.234» — убираем разделители разрядов,
-        # иначе re.search(r"\d+") превращал 1,234 в 1.
         digits = re.sub(r"\D", "", item.get("tracks") or "")
         total = int(digits) if digits else 0
         kind, playlist_id = classify_playlist(url, name)
@@ -348,7 +262,6 @@ def scrape_playlists(page) -> list[Playlist]:
         )
     return playlists
 
-
 def read_access_token(page) -> str:
     try:
         token = page.evaluate("() => localStorage.getItem('access_token')")
@@ -356,14 +269,7 @@ def read_access_token(page) -> str:
         token = None
     return token or ""
 
-
-# --------------------------------------------------------------------------
-# Необязательный автоматический вход по логину/паролю из .env
-# --------------------------------------------------------------------------
-
-
 def load_env() -> dict[str, str]:
-    """Читает KEY=VALUE из файла .env рядом со скриптом (плюс переменные окружения)."""
     values: dict[str, str] = {}
     env_path = BASE_DIR / ".env"
     try:
@@ -387,7 +293,6 @@ def load_env() -> dict[str, str]:
             values[key] = os.environ[key]
     return values
 
-
 def _click_first_visible(page, selectors: list[str]) -> bool:
     for selector in selectors:
         try:
@@ -400,7 +305,6 @@ def _click_first_visible(page, selectors: list[str]) -> bool:
         except PlaywrightError:
             continue
     return False
-
 
 EMAIL_INPUT_SELECTORS = (
     "input[data-testid='login-username'], input#username, input#login-username, "
@@ -416,9 +320,7 @@ LOGIN_BUTTON_SELECTORS = [
     "button[type='submit']",
 ]
 
-
 def is_challenge_page(page) -> bool:
-    """True, если Spotify показывает проверку «я не робот» (reCAPTCHA и т. п.)."""
     try:
         url = (page.url or "").lower()
     except PlaywrightError:
@@ -431,14 +333,12 @@ def is_challenge_page(page) -> bool:
     except PlaywrightError:
         return False
 
-
 def _password_input_visible(page) -> bool:
     try:
         locator = page.locator(PASSWORD_INPUT_SELECTORS).first
         return locator.count() > 0 and locator.is_visible()
     except PlaywrightError:
         return False
-
 
 def _submit_password(page, password: str) -> bool:
     try:
@@ -450,20 +350,7 @@ def _submit_password(page, password: str) -> bool:
     except PlaywrightError:
         return False
 
-
 def auto_login(page, email: str, password: str, allow_challenge_wait: bool = False) -> str:
-    """Пробует войти в Spotify по email/паролю из .env.
-
-    Возвращает статус:
-      "submitted"          — пароль введён и отправлен;
-      "challenge"          — Spotify показал проверку «я не робот»;
-      "challenge_timeout"  — проверку не прошли за отведённое время;
-      "no_password"        — поле пароля не появилось (например, вход через Google);
-      "moved"              — открылась другая страница (Google, 2FA и т. п.);
-      "no_form"            — форма входа не найдена.
-    При allow_challenge_wait=True ждёт, пока пользователь пройдёт проверку
-    в открытом окне, и затем сам подставляет пароль.
-    """
     try:
         email_input = page.locator(EMAIL_INPUT_SELECTORS).first
         email_input.wait_for(state="visible", timeout=8000)
@@ -480,7 +367,6 @@ def auto_login(page, email: str, password: str, allow_challenge_wait: bool = Fal
     if not password:
         return "no_password"
 
-    # Ждём, что появится после ввода email: поле пароля, капча или другая страница.
     deadline = time.monotonic() + 10
     saw_challenge = False
     while time.monotonic() < deadline:
@@ -513,11 +399,10 @@ def auto_login(page, email: str, password: str, allow_challenge_wait: bool = Fal
     if not allow_challenge_wait:
         return "challenge"
 
-    # Пользователь проходит проверку в открытом окне; ждём поле пароля.
     print()
     print(yellow("      Spotify просит подтвердить, что вы не робот."))
-    print(yellow("      Пройдите проверку в открытом окне — после неё пароль из .env"))
-    print(yellow("      подставится автоматически (или завершите вход вручную)."))
+    print(yellow("      Пройдите проверку в открытом окне — после неё password из .env"))
+    print(yellow("      подinstallsся автоматически (или завершите вход вручную)."))
     print()
     sys.stdout.flush()
 
@@ -527,13 +412,13 @@ def auto_login(page, email: str, password: str, allow_challenge_wait: bool = Fal
             if _password_input_visible(page):
                 return "submitted" if _submit_password(page, password) else "no_password"
             if is_challenge_page(page):
-                pass  # проверка ещё идёт
+                pass
             else:
                 url = page.url or ""
                 if "accounts.spotify.com" in url and "/login" in url:
-                    pass  # вернулись на форму входа — ждём поле пароля
+                    pass
                 else:
-                    return "moved"  # Google, 2FA, сразу Exportify и т. п.
+                    return "moved"
         except PlaywrightError:
             pass
         try:
@@ -542,15 +427,8 @@ def auto_login(page, email: str, password: str, allow_challenge_wait: bool = Fal
             return "moved"
     return "challenge_timeout"
 
-
 def load_playlists(on_login_required: Optional[Callable[[], None]] = None) -> tuple[list[Playlist], str]:
-    """Открывает Exportify и возвращает (плейлисты, access_token).
-
-    on_login_required вызывается перед открытием видимого окна входа в Spotify
-    (чтобы трей мог показать уведомление «нужен вход»).
-    """
     with sync_playwright() as playwright:
-        # ---------- Попытка 1: фоновый режим ----------
         print(bold("[1/3] Открываю Exportify в фоновом режиме..."))
         context = launch_browser(playwright, headless=True)
         state = "timeout"
@@ -570,7 +448,6 @@ def load_playlists(on_login_required: Optional[Callable[[], None]] = None) -> tu
                 print("      Нажимаю «Get Started»...")
             state = wait_for_state(page, HEADLESS_WAIT_SECONDS, detect_login=True)
 
-            # Если в .env есть логин/пароль — пробуем войти прямо в фоне, без окна.
             if state == "login" and env_email:
                 print("      Пробую войти автоматически по данным из .env (без окна)...")
                 sys.stdout.flush()
@@ -598,14 +475,14 @@ def load_playlists(on_login_required: Optional[Callable[[], None]] = None) -> tu
 
         if state == "ready":
             if not token:
-                raise RuntimeError("Exportify загрузил плейлисты, но не удалось получить токен доступа.")
-            print(green(f"      Готово: найдено {playlists_word(len(playlists))}."))
+                raise RuntimeError("Exportify загрузил playlists, но failed получить токен доступа.")
+            print(green(f"      Ready: найдено {playlists_word(len(playlists))}."))
             return playlists, token
 
         if state == "closed":
-            raise RuntimeError("Окно браузера было закрыто до завершения загрузки. Попробуйте ещё раз.")
+            raise RuntimeError("Окно браузера было closed до завершения downloads. Попробуйте ещё раз.")
         if state == "error":
-            raise RuntimeError("Exportify вернул ошибку. Перезапустите программу чуть позже.")
+            raise RuntimeError("Exportify вернул ошибку. Переrun программу чуть позже.")
 
         needs_login = (
             state == "login"
@@ -614,21 +491,20 @@ def load_playlists(on_login_required: Optional[Callable[[], None]] = None) -> tu
         )
         if not needs_login:
             raise RuntimeError(
-                "Exportify не загрузил список плейлистов за отведённое время.\n"
+                "Exportify не загрузил список playlists за отведённое время.\n"
                 f"Адрес страницы: {last_url or 'неизвестно'}\n"
-                "Проверьте подключение к интернету и попробуйте ещё раз."
+                "Проверьте подключение к internetу и попробуйте ещё раз."
             )
 
-        # ---------- Попытка 2: вход в Spotify в обычном окне ----------
         if on_login_required is not None:
             try:
                 on_login_required()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         if auto_status == "challenge":
             print(yellow("      Spotify просит подтвердить, что вы не робот — открываю окно для входа."))
         elif auto_attempted:
-            print(yellow("      Автоматический вход в фоне не удался — открываю окно для входа."))
+            print(yellow("      Automatic sign-in в фоне не удался — открываю окно для входа."))
         else:
             print(yellow("      Вход в Spotify ещё не выполнен — открываю окно браузера для входа."))
         context = launch_browser(playwright, headless=False)
@@ -643,13 +519,13 @@ def load_playlists(on_login_required: Optional[Callable[[], None]] = None) -> tu
             print(bold("=" * 70))
             print(bold("  ВХОД В SPOTIFY (нужен только один раз)"))
             print("=" * 70)
-            print("  Если автоматический вход не сработает — войдите в открытом окне:")
+            print("  Если автоматический вход не сrunning — войдите в открытом окне:")
             print("  по email/паролю или кнопкой «Continue with Google»")
             print("  («Google ile devam et»).")
             print()
             print("  Это нужно сделать только один раз — браузер запомнит вход.")
             print("  После входа окно закроется автоматически, а список")
-            print("  плейлистов появится здесь, в командной строке.")
+            print("  playlists появится здесь, в командной строке.")
             print("=" * 70)
             print()
 
@@ -666,19 +542,19 @@ def load_playlists(on_login_required: Optional[Callable[[], None]] = None) -> tu
                         except PlaywrightError:
                             break
                     else:
-                        print(yellow("      Автоматический вход не завершён: неверный пароль или 2FA."))
+                        print(yellow("      Automatic sign-in not completed: invalid password или 2FA."))
                         print(yellow("      Завершите вход вручную в открытом окне."))
                 elif status == "challenge_timeout":
-                    print(yellow("      Проверка «я не робот» не пройдена — завершите вход вручную в открытом окне."))
+                    print(yellow("      Check «я не робот» не пройдена — завершите вход вручную в открытом окне."))
                 elif status == "moved":
                     print(yellow("      Открылась другая страница входа (например, Google) — завершите вход вручную."))
                 elif status == "no_password":
-                    print(yellow("      Spotify не запросил пароль (возможно, аккаунт входит через Google)."))
+                    print(yellow("      Spotify не запросил password (возможно, account входит через Google)."))
                     print(yellow("      Войдите вручную в открытом окне."))
                 else:
-                    print(yellow("      Не удалось подставить логин/пароль — войдите вручную в открытом окне."))
+                    print(yellow("      Не удалось подinstallsь email/password — войдите вручную в открытом окне."))
             else:
-                print(dim("  Подсказка: логин и пароль Spotify можно указать в файле .env —"))
+                print(dim("  Подсказка: email и password Spotify можно указать в fileе .env —"))
                 print(dim("  тогда программа попробует войти автоматически (необязательно)."))
             print()
             print(dim("  Ожидаю вход... (можно закрыть окно, чтобы отменить)"))
@@ -686,14 +562,14 @@ def load_playlists(on_login_required: Optional[Callable[[], None]] = None) -> tu
 
             state = wait_for_state(page, LOGIN_WAIT_SECONDS, detect_login=False)
             if state == "closed":
-                raise UserCancelled("Окно входа закрыто — вход не выполнен.")
+                raise UserCancelled("Окно входа closed — вход не выполнен.")
             if state == "error":
                 raise RuntimeError("Exportify вернул ошибку после входа. Попробуйте ещё раз.")
             if state != "ready":
                 minutes = max(1, LOGIN_WAIT_SECONDS // 60)
                 raise RuntimeError(
-                    f"Не дождался загрузки плейлистов после входа (прошло {minutes} мин.).\n"
-                    "Запустите программу ещё раз — вход уже должен сохраниться."
+                    f"Не дождался downloads playlists после входа (прошло {minutes} мин.).\n"
+                    "Run программу ещё раз — вход уже должен сохраниться."
                 )
             playlists = scrape_playlists(page)
             token = read_access_token(page)
@@ -701,15 +577,9 @@ def load_playlists(on_login_required: Optional[Callable[[], None]] = None) -> tu
             context.close()
 
         if not token:
-            raise RuntimeError("Не удалось получить токен доступа Spotify. Запустите программу ещё раз.")
+            raise RuntimeError("Не удалось получить токен доступа Spotify. Run программу ещё раз.")
         print(green(f"      Вход выполнен. Найдено {playlists_word(len(playlists))}."))
         return playlists, token
-
-
-# --------------------------------------------------------------------------
-# Spotify API: треки выбранных плейлистов
-# --------------------------------------------------------------------------
-
 
 class SpotifyClient:
     def __init__(self, token: str):
@@ -718,19 +588,19 @@ class SpotifyClient:
             {
                 "Authorization": f"Bearer {token}",
                 "Accept": "application/json",
-                "User-Agent": "ExportifyTerminal/1.0",
+                "User-Agent": "SpotySync/1.0",
             }
         )
 
     def get(self, url: str, params: Optional[dict] = None, retries: int = 6) -> dict:
         if url.startswith("/"):
             url = SPOTIFY_API + url
-        last_error = "неизвестная ошибка"
+        last_error = "неизвестная error"
         for attempt in range(retries):
             try:
                 response = self.session.get(url, params=params, timeout=HTTP_TIMEOUT)
             except requests.RequestException as exc:
-                last_error = f"сетевая ошибка: {exc.__class__.__name__}"
+                last_error = f"network error: {exc.__class__.__name__}"
                 time.sleep(1.5 * (attempt + 1))
                 continue
 
@@ -753,13 +623,11 @@ class SpotifyClient:
             if response.status_code == 403:
                 raise ApiError("доступ запрещён (403)")
             if response.status_code == 404:
-                raise ApiError("не найдено (404)")
+                raise ApiError("not foundо (404)")
             raise ApiError(f"HTTP {response.status_code}")
         raise ApiError(last_error)
 
-
 def make_track(obj: Optional[dict], fallback_url: str = "") -> Optional[Track]:
-    """Преобразует объект трека Spotify в Track. Возвращает None для пустых записей."""
     if not obj:
         return None
     name = (obj.get("name") or "").strip() or "Без названия"
@@ -776,9 +644,7 @@ def make_track(obj: Optional[dict], fallback_url: str = "") -> Optional[Track]:
         url = fallback_url
     return Track(name=name, artists=artists, url=url)
 
-
 def fetch_paged_tracks(client: SpotifyClient, url: str, limit: int) -> list[Track]:
-    """Загружает треки постранично: /playlists/{id}/tracks или /me/tracks."""
     tracks: list[Track] = []
     offset = 0
     total: Optional[int] = None
@@ -806,13 +672,10 @@ def fetch_paged_tracks(client: SpotifyClient, url: str, limit: int) -> list[Trac
         time.sleep(0.12)
     return tracks
 
-
 def fetch_liked_tracks(client: SpotifyClient) -> list[Track]:
     return fetch_paged_tracks(client, "/me/tracks", limit=50)
 
-
 def fetch_saved_album_tracks(client: SpotifyClient) -> list[Track]:
-    """Треки из сохранённых альбомов (псевдо-плейлист Exportify «Saved Albums»)."""
     tracks: list[Track] = []
     offset = 0
     limit = 50
@@ -848,30 +711,18 @@ def fetch_saved_album_tracks(client: SpotifyClient) -> list[Track]:
             break
     return tracks
 
-
 def fetch_tracks_for_playlist(client: SpotifyClient, playlist: Playlist) -> list[Track]:
     if playlist.kind == "liked":
         return fetch_liked_tracks(client)
     if playlist.kind == "albums":
         return fetch_saved_album_tracks(client)
     if not playlist.playlist_id:
-        raise ApiError("не удалось определить ID плейлиста из ссылки")
+        raise ApiError("failed определить ID playlist из ссылки")
     return fetch_paged_tracks(client, f"/playlists/{playlist.playlist_id}/tracks", limit=100)
-
-
-# --------------------------------------------------------------------------
-# Настройки (settings.ini) и выбор плейлистов
-# --------------------------------------------------------------------------
 
 SETTINGS_FILE = BASE_DIR / "settings.ini"
 
-
 def atomic_write_text(path: Path, text: str, retries: int = 8) -> None:
-    """Атомарно пишет текст: временный файл + os.replace (с повторами для Windows).
-
-    Нужна, чтобы другие процессы никогда не увидели пустой или недописанный
-    settings.ini / watcher_state.json.
-    """
     path = Path(path)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
     last_error: Optional[OSError] = None
@@ -900,14 +751,12 @@ def atomic_write_text(path: Path, text: str, retries: int = 8) -> None:
     if last_error is not None:
         raise last_error
 
-
 SETTINGS_HEADER = (
-    "# Настройки Exportify.\n"
-    "# allowed — номера плейлистов из списка программы, которые сохранять в playlists.txt.\n"
+    "# Settings SpotySync.\n"
+    "# allowed — playlist numbers из списка программы, которые сохранять в playlists.txt.\n"
     "# Пример: allowed = 1, 2, 3\n"
-    "# Можно написать: allowed = all — тогда сохраняются все плейлисты.\n"
+    "# Можно написать: allowed = all — тогда сохраняются все playlists.\n"
 )
-
 
 def ensure_settings_file() -> None:
     if not SETTINGS_FILE.exists():
@@ -916,9 +765,7 @@ def ensure_settings_file() -> None:
         except OSError:
             pass
 
-
 def read_allowed_value() -> str:
-    """Возвращает значение allowed из settings.ini (или пустую строку)."""
     if not SETTINGS_FILE.exists():
         return ""
     try:
@@ -934,7 +781,6 @@ def read_allowed_value() -> str:
         if match:
             value = re.split(r"\s+[#;]", match.group(1), maxsplit=1)[0].strip()
     return value
-
 
 def parse_number_specs(tokens: list[str], total: int) -> tuple[list[int], list[str]]:
     numbers: list[int] = []
@@ -961,7 +807,6 @@ def parse_number_specs(tokens: list[str], total: int) -> tuple[list[int], list[s
                 bad.append(token)
             continue
         bad.append(token)
-    # убираем повторы, сохраняя порядок
     unique: list[int] = []
     seen: set[int] = set()
     for number in numbers:
@@ -970,9 +815,7 @@ def parse_number_specs(tokens: list[str], total: int) -> tuple[list[int], list[s
             unique.append(number)
     return unique, bad
 
-
 def parse_allowed(value: str, total: int) -> tuple[list[int], list[str], bool]:
-    """Разбирает значение allowed. Возвращает (номера, неизвестные токены, флаг all)."""
     cleaned = value.strip().lower().replace("ё", "е")
     if not cleaned:
         return [], [], False
@@ -983,9 +826,7 @@ def parse_allowed(value: str, total: int) -> tuple[list[int], list[str], bool]:
     numbers, bad = parse_number_specs(cleaned.split(), total)
     return sorted(numbers), bad, False
 
-
 def save_allowed(numbers: list[int]) -> None:
-    """Записывает allowed = 1, 2, 3 в settings.ini (остальные строки сохраняются)."""
     line = "allowed = " + ", ".join(str(number) for number in numbers)
     lines: list[str] = []
     if SETTINGS_FILE.exists():
@@ -1008,11 +849,10 @@ def save_allowed(numbers: list[int]) -> None:
     except OSError as exc:
         print(yellow(f"  Не удалось сохранить settings.ini: {exc}"))
 
-
 def render_playlists(playlists: list[Playlist]) -> None:
     clear_screen()
     print(bold("=" * 78))
-    print(bold("  EXPORTIFY — ВАШИ ПЛЕЙЛИСТЫ SPOTIFY"))
+    print(bold("  SPOTYSYNC — ВАШИ ПЛЕЙЛИСТЫ SPOTIFY"))
     print(bold("=" * 78))
     print(f"  Найдено: {playlists_word(len(playlists))}")
     print()
@@ -1023,22 +863,16 @@ def render_playlists(playlists: list[Playlist]) -> None:
             print("        " + dim("Ссылка: ") + cyan(playlist.url))
     print()
 
-
 def _shorten(text: str, limit: int = 70) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
-
 def ask_use_settings(configured: list[int], all_flag: bool) -> Optional[bool]:
-    """Спрашивает: использовать список из settings.ini или выбрать вручную.
-
-    True — из настроек, False — вручную, None — выход.
-    """
     listing = _shorten(", ".join(str(number) for number in configured))
-    print(bold("  В settings.ini выбраны плейлисты: ") + green(listing) + (dim("  (all)") if all_flag else ""))
+    print(bold("  В settings.ini выбраны playlists: ") + green(listing) + (dim("  (all)") if all_flag else ""))
     print()
     print("  " + bold("1") + " / Enter — использовать список из settings.ini")
     print("  " + bold("2") + "         — выбрать вручную (свой вариант)")
-    print("  " + bold("q") + "         — выход")
+    print("  " + bold("q") + "         — exit")
     print()
     while True:
         try:
@@ -1046,31 +880,29 @@ def ask_use_settings(configured: list[int], all_flag: bool) -> Optional[bool]:
         except (EOFError, KeyboardInterrupt):
             print()
             return None
-        if raw in ("", "1", "да", "д", "y", "yes", "settings", "настройки"):
+        if raw in ("", "1", "да", "д", "y", "yes", "settings", "settings"):
             return True
         if raw in ("2", "свой", "свой вариант", "вручную", "manual", "custom", "м"):
             return False
-        if raw in ("q", "quit", "exit", "выход", "отмена"):
+        if raw in ("q", "quit", "exit", "exit", "cancel"):
             return None
-        print(yellow("  Введите 1 (из настроек), 2 (вручную) или q (выход)."))
+        print(yellow("  Введите 1 (из настроек), 2 (вручную) или q (exit)."))
         print()
 
-
 def ask_manual(playlists: list[Playlist]) -> Optional[list[int]]:
-    """Ручной выбор номеров плейлистов. Возвращает отсортированный список или None."""
     total = len(playlists)
     print()
-    print(bold("  Свой вариант — какие плейлисты сохранить?"))
+    print(bold("  Свой вариант — какие playlists сохранить?"))
     print(dim("  Введите номера через пробел или запятую (например: 1 2 3 12)."))
-    print(dim("  Можно диапазон: 3-7. «все» / «all» — все плейлисты. «q» — выход."))
+    print(dim("  Можно диапазон: 3-7. «все» / «all» — все playlists. «q» — exit."))
     print()
     while True:
         try:
-            raw = input(bold("Номера плейлистов > ")).strip().lower().replace("ё", "е")
+            raw = input(bold("Номера playlists > ")).strip().lower().replace("ё", "е")
         except (EOFError, KeyboardInterrupt):
             print()
             return None
-        if raw in ("q", "quit", "exit", "выход", "отмена"):
+        if raw in ("q", "quit", "exit", "exit", "cancel"):
             return None
         if raw in ("все", "all"):
             return list(range(1, total + 1))
@@ -1082,24 +914,17 @@ def ask_manual(playlists: list[Playlist]) -> Optional[list[int]]:
             continue
         numbers, bad = parse_number_specs(tokens, total)
         if bad:
-            print(yellow(f"  Не понял или нет таких номеров: {' '.join(bad)}. Всего плейлистов: {total}."))
+            print(yellow(f"  Не понял или нет таких номеров: {' '.join(bad)}. Всего playlists: {total}."))
             print()
             continue
         return sorted(numbers)
 
-
-# --------------------------------------------------------------------------
-# Сохранение TXT (один и тот же файл playlists.txt)
-# --------------------------------------------------------------------------
-
 EXPORT_FILE_NAME = "playlists.txt"
-
 
 def build_export_data(
     chosen: list[Playlist],
     results: dict[int, tuple[list[Track], Optional[str]]],
 ) -> dict:
-    """Собирает данные: { "Название плейлиста": [ {"name": ..., "url": ...}, ... ] }."""
     data: dict[str, list[dict[str, str]]] = {}
     name_counts: dict[str, int] = {}
     for playlist in chosen:
@@ -1126,9 +951,7 @@ def build_export_data(
         data[key] = songs
     return data
 
-
 def render_txt(data: dict) -> str:
-    """Превращает данные в читаемый текст: [Плейлист], ниже песни и ссылки."""
     blocks: list[str] = []
     for playlist_name, songs in data.items():
         lines = [f"[{playlist_name}]"]
@@ -1140,38 +963,28 @@ def render_txt(data: dict) -> str:
         return ""
     return "\r\n\r\n".join(blocks) + "\r\n"
 
-
 def save_txt(data: dict) -> Path:
-    """Всегда перезаписывает один и тот же файл playlists.txt рядом со скриптом."""
     path = BASE_DIR / EXPORT_FILE_NAME
     with open(path, "w", encoding="utf-8-sig", newline="") as handle:
         handle.write(render_txt(data))
     return path
 
-
-# --------------------------------------------------------------------------
-# Главная функция
-# --------------------------------------------------------------------------
-
-
 def print_intro() -> None:
     print()
     print(bold("=" * 78))
-    print(bold("  Exportify → плейлисты Spotify в терминале и TXT"))
+    print(bold("  SpotySync → playlists Spotify в терминале и TXT"))
     print(bold("=" * 78))
     print()
-
 
 def main() -> int:
     setup_console()
     print_intro()
 
-    # 1. Получаем плейлисты через Exportify
     try:
         playlists, token = load_playlists()
     except UserCancelled as exc:
         print()
-        print(yellow(f"Отменено: {exc}"))
+        print(yellow(f"Cancelled: {exc}"))
         return 1
     except PlaywrightError as exc:
         message = str(exc)
@@ -1185,10 +998,9 @@ def main() -> int:
         return 1
 
     if not playlists:
-        print(yellow("Плейлистов не найдено — сохранять нечего."))
+        print(yellow("Плейлистов not foundо — сохранять нечего."))
         return 0
 
-    # 2. Выбор плейлистов: список из settings.ini или свой вариант
     ensure_settings_file()
     render_playlists(playlists)
 
@@ -1204,7 +1016,7 @@ def main() -> int:
         use_settings = ask_use_settings(allowed, all_flag)
         if use_settings is None:
             print()
-            print(yellow("Выход без сохранения — TXT-файл не создан."))
+            print(yellow("Выход без сохранения — TXT-file не создан."))
             return 0
         if use_settings:
             chosen_numbers = allowed
@@ -1213,16 +1025,16 @@ def main() -> int:
             chosen_numbers = ask_manual(playlists)
     else:
         if raw_allowed.strip():
-            print(yellow("  В settings.ini не осталось корректных номеров — выберите плейлисты вручную."))
+            print(yellow("  В settings.ini не осталось корректных номеров — выберите playlists вручную."))
         else:
-            print(dim("  settings.ini пока пуст — выберите плейлисты вручную,"))
-            print(dim("  и они автоматически запишутся в настройки."))
+            print(dim("  settings.ini пока пуст — выберите playlists вручную,"))
+            print(dim("  и они автоматически запишутся в settings."))
         manual = True
         chosen_numbers = ask_manual(playlists)
 
     if chosen_numbers is None:
         print()
-        print(yellow("Выход без сохранения — TXT-файл не создан."))
+        print(yellow("Выход без сохранения — TXT-file не создан."))
         return 0
 
     if manual:
@@ -1232,15 +1044,14 @@ def main() -> int:
     numbers_set = set(chosen_numbers)
     chosen = [playlist for playlist in playlists if playlist.number in numbers_set]
     if not chosen:
-        print(yellow("Ничего не выбрано — TXT-файл не создан."))
+        print(yellow("Ничего не выбрано — TXT-file не создан."))
         return 0
 
     print()
     print(bold(f"  Выбрано: {', '.join(str(p.number) for p in chosen)}") + dim(f"  ({playlists_word(len(chosen))})"))
 
-    # 3. Загружаем треки выбранных плейлистов
     print()
-    print(bold(f"[2/3] Получаю треки для выбранных плейлистов ({len(chosen)})..."))
+    print(bold(f"[2/3] Получаю trackи для выбранных playlists ({len(chosen)})..."))
     client = SpotifyClient(token)
     results: dict[int, tuple[list[Track], Optional[str]]] = {}
     token_dead = False
@@ -1252,7 +1063,7 @@ def main() -> int:
         print(label + " ... ", end="", flush=True)
 
         if token_dead:
-            results[playlist.number] = ([], "токен доступа истёк — перезапустите программу")
+            results[playlist.number] = ([], "токен доступа истёк — переrun программу")
             print(red("пропущено (токен истёк)"))
             continue
 
@@ -1262,18 +1073,17 @@ def main() -> int:
             print(green(f"OK, {tracks_word(len(tracks))}"))
         except TokenExpired:
             token_dead = True
-            results[playlist.number] = ([], "токен доступа истёк — перезапустите программу")
+            results[playlist.number] = ([], "токен доступа истёк — переrun программу")
             print(red("токен доступа истёк"))
         except ApiError as exc:
             results[playlist.number] = ([], str(exc))
-            print(red(f"ошибка: {exc}"))
-        except Exception as exc:  # noqa: BLE001 — не роняем программу из-за одного плейлиста
-            results[playlist.number] = ([], f"непредвиденная ошибка: {exc}")
-            print(red(f"ошибка: {exc}"))
+            print(red(f"error: {exc}"))
+        except Exception as exc:
+            results[playlist.number] = ([], f"непредвиденная error: {exc}")
+            print(red(f"error: {exc}"))
 
-    # 4. Сохраняем TXT (всегда один и тот же файл playlists.txt)
     print()
-    print(bold(f"[3/3] Сохраняю TXT-файл {EXPORT_FILE_NAME}..."))
+    print(bold(f"[3/3] Сохраняю TXT-file {EXPORT_FILE_NAME}..."))
     data = build_export_data(chosen, results)
     path = save_txt(data)
 
@@ -1287,13 +1097,13 @@ def main() -> int:
     print(green("  ГОТОВО!"))
     print(f"  В TXT записано: {playlists_word(len(chosen))}, {songs_word(total_songs)}.")
     if failed:
-        print(yellow(f"  С ошибками: {failed} (в TXT у этих плейлистов пустой список)."))
+        print(yellow(f"  С errorми: {failed} (в TXT у этих playlists пустой список)."))
     if skipped_no_url > 0:
-        print(dim(f"  Пропущено треков без ссылки: {skipped_no_url}."))
+        print(dim(f"  Пропущено tracks без ссылки: {skipped_no_url}."))
     print(f"  Файл: {cyan(str(path))}  {dim('(перезаписан)')}")
     print(bold("=" * 78))
     print()
-    print("  Внутри: [Плейлист], ниже песни — название и ссылка. Только это.")
+    print("  Внутри: [Плейлист], ниже songs — title и URL. Только это.")
     print()
 
     try:
@@ -1302,10 +1112,9 @@ def main() -> int:
         print()
     return 0
 
-
 if __name__ == "__main__":
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        print("\nОтменено.")
+        print("\nCancelled.")
         sys.exit(130)

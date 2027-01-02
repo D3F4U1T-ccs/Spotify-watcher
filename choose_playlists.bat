@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
-title Spotify Watcher
+title SpotySync - choose playlists
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
@@ -21,7 +21,7 @@ if not defined PY (
     exit /b 1
 )
 
-"%PY%" -c "import playwright, requests, pystray, PIL" >nul 2>nul
+"%PY%" -c "import playwright, requests" >nul 2>nul
 if errorlevel 1 (
     echo Installing dependencies...
     "%PY%" -m pip install -r requirements.txt
@@ -33,10 +33,8 @@ if errorlevel 1 (
     )
 )
 
-"%PY%" watcher.py --start
+"%PY%" watcher.py --choose
 set "RC=%ERRORLEVEL%"
-if not "%RC%"=="0" (
-    echo.
-    pause
-)
+echo.
+pause
 endlocal & exit /b %RC%

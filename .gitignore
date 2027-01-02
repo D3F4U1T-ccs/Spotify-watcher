@@ -16,6 +16,6 @@ watcher_console.log
 *.log.1
 *.tmp
 .pytest_cache/
-Новые песни.txt
-Старые песни.txt
-Скачанные песни.txt
+new_songs.txt
+old_songs.txt
+downloaded_songs.txt

@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
 cd /d "%~dp0"
-title Spotify Watcher - uninstall
+title SpotySync - uninstall
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
@@ -31,12 +31,17 @@ if not defined DONE (
     if exist "worker.lock" set /p WPID=<"worker.lock"
     if defined WPID taskkill /PID !WPID! /T /F >nul 2>nul
     del /q "watcher.lock" "worker.lock" "browser.lock" >nul 2>nul
+    set "FOUND="
+    reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v SpotySync >nul 2>nul && set "FOUND=1"
+    reg query "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v SpotifyWatcher >nul 2>nul && set "FOUND=1"
+    reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v SpotySync /f >nul 2>nul
     reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Run" /v SpotifyWatcher /f >nul 2>nul
-    if errorlevel 1 (
-        echo Autostart entry was not found.
-    ) else (
+    if defined FOUND (
         echo Autostart entry removed.
+    ) else (
+        echo Autostart entry was not found.
     )
+    reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" /v SpotySync /f >nul 2>nul
     reg delete "HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" /v SpotifyWatcher /f >nul 2>nul
 )
 echo.

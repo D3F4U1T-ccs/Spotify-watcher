@@ -2,7 +2,7 @@
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
-title Spotify Watcher - install
+title SpotySync - install
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
 
@@ -54,7 +54,7 @@ if errorlevel 1 (
 )
 
 echo.
-echo Done. Spotify Watcher will start automatically when you sign in to Windows.
+echo Done. SpotySync will start automatically when you sign in to Windows.
 echo To start it right now, run the launch script from this folder.
 echo To choose playlists, run the "change songs" script from this folder.
 echo.

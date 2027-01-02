@@ -1,37 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Spotify Watcher v5 — трей-утилита для Windows.
-
-Следит за выбранными плейлистами Spotify, ведёт три текстовых файла
-(«Новые песни.txt», «Старые песни.txt», «Скачанные песни.txt») и скачивает
-новые песни через spotdown.org в папку:
-    <download_dir>\\<плейлист>\\<Исполнитель - Название>.mp3
-
-Логика проверки:
-  1. Все песни выбранных плейлистов записываются в «Новые песни.txt».
-  2. «Старые песни.txt» — список с предыдущей проверки (нужен для статистики
-     «новых» песен). Если он пуст — это первый запуск.
-  3. Скачивается каждая песня выбранных плейлистов, которой ещё нет в
-     «Скачанные песни.txt» (на первом запуске — тоже: всё, чего нет на диске).
-     После успешной загрузки песня дописывается в «Скачанные песни.txt».
-  4. После проверки старые заменяются новыми.
-
-Временные ошибки (сеть, HTTP 5xx, Cloudflare, лимит Spotdown) не «хоронят»
-песню навсегда: она остаётся в очереди и пробуется в следующих проверках.
-Навсегда помечаются только постоянные ошибки (трек слишком длинный, Spotdown
-не знает такой трек) — их можно повторить из меню трея «Повторить неудачные».
-
-Режимы запуска:
-  python watcher.py --start              запустить утилиту (иконка в трее)
-  python watcher.py --tray               трей-приложение (внутренний режим)
-  python watcher.py --worker             одна проверка без окна (внутренний режим)
-  python watcher.py --scan-once          одна проверка с выводом в консоль
-  python watcher.py --choose             выбрать плейлисты в окне
-  python watcher.py --install-autostart  включить автозапуск
-  python watcher.py --uninstall          остановить и убрать из автозапуска
-  python watcher.py --status             показать состояние
-  python watcher.py --doctor             проверить окружение и доступность сервисов
-"""
 
 from __future__ import annotations
 
@@ -69,43 +36,39 @@ from spotdown import (
     show_any_download_window,
 )
 
-# --------------------------------------------------------------------------
-# Пути и константы
-# --------------------------------------------------------------------------
-
 BASE_DIR = app.BASE_DIR
 SETTINGS_FILE = BASE_DIR / "settings.ini"
 STATE_FILE = BASE_DIR / "watcher_state.json"
 
-# Три пользовательских текстовых файла.
-NEW_SONGS_FILE = BASE_DIR / "Новые песни.txt"
-OLD_SONGS_FILE = BASE_DIR / "Старые песни.txt"
-DOWNLOADED_SONGS_FILE = BASE_DIR / "Скачанные песни.txt"
+NEW_SONGS_FILE = BASE_DIR / "new_songs.txt"
+OLD_SONGS_FILE = BASE_DIR / "old_songs.txt"
+DOWNLOADED_SONGS_FILE = BASE_DIR / "downloaded_songs.txt"
 
-# Служебные файлы.
 LOG_FILE = BASE_DIR / "watcher.log"
-CONSOLE_LOG_FILE = BASE_DIR / "watcher_console.log"  # сюда пишут print() из app.py/Playwright в pythonw
-ACTIVITY_LOG_FILE = BASE_DIR / "logs.txt"       # понятный журнал: скачанные/удалённые песни
-LOCK_FILE = BASE_DIR / "watcher.lock"            # PID трей-приложения
-WORKER_LOCK_FILE = BASE_DIR / "worker.lock"      # PID текущей проверки
-BROWSER_LOCK_FILE = BASE_DIR / "browser.lock"    # блокировка профиля .browser_profile
-STATE_LOCK_FILE = BASE_DIR / "state.lock"        # межпроцессная блокировка watcher_state.json
+CONSOLE_LOG_FILE = BASE_DIR / "watcher_console.log"
+ACTIVITY_LOG_FILE = BASE_DIR / "logs.txt"
+LOCK_FILE = BASE_DIR / "watcher.lock"
+WORKER_LOCK_FILE = BASE_DIR / "worker.lock"
+BROWSER_LOCK_FILE = BASE_DIR / "browser.lock"
+STATE_LOCK_FILE = BASE_DIR / "state.lock"
 
-AUTOSTART_NAME = "SpotifyWatcher"
+AUTOSTART_NAME = "SpotySync"
+# Старое имя автозапуска: убираем его, чтобы после переименования не оставалось дубля.
+LEGACY_AUTOSTART_NAMES = ("SpotifyWatcher",)
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 STARTUP_APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 
-DEFAULT_INTERVAL = 300  # 5 минут (у пользователя в settings.ini может быть 2700 = 45 минут)
-MIN_INTERVAL = 30       # сек.
-DOWNLOAD_PAUSE = 1.5    # пауза между песнями (сек.) в одном потоке
-DONE_ICON_SECONDS = 120  # сколько секунд держать иконку «готово» (галочку) после загрузки
-DEFAULT_DOWNLOAD_AT_ONCE = 2  # сколько песен скачивать одновременно (download_at_once)
-MAX_DOWNLOAD_AT_ONCE = 4      # максимум одновременных загрузок
+DEFAULT_INTERVAL = 300
+MIN_INTERVAL = 30
+DOWNLOAD_PAUSE = 1.5
+DONE_ICON_SECONDS = 120
+DEFAULT_DOWNLOAD_AT_ONCE = 2
+MAX_DOWNLOAD_AT_ONCE = 4
 
-MAX_TRANSIENT_STREAK = 3      # столько временных ошибок подряд — и батч прерывается до следующего цикла
-OFFLINE_RETRY_SECONDS = 90    # если интернета нет, повторяем чаще обычного интервала
-RATE_LIMIT_DEFAULT_SECONDS = 900  # если Spotdown не написал, на сколько лимит, ждём 15 минут
-TOKEN_TTL_SECONDS = 3000      # кэш токена/списка плейлистов Spotify (~50 минут, токен живёт ~час)
+MAX_TRANSIENT_STREAK = 3
+OFFLINE_RETRY_SECONDS = 90
+RATE_LIMIT_DEFAULT_SECONDS = 900
+TOKEN_TTL_SECONDS = 3000
 ACTIVITY_LOG_MAX_BYTES = 1_000_000
 
 INTERNET_CHECK_URLS = (
@@ -114,37 +77,30 @@ INTERNET_CHECK_URLS = (
 )
 
 SETTINGS_HEADER = (
-    "# Настройки Spotify Watcher.\n"
-    "# allowed — номера плейлистов из списка, которые отслеживать и скачивать.\n"
-    "#   Удобнее всего менять их через «Поменять песни.bat».\n"
-    "#   Пример: allowed = 1, 2, 3   |   allowed = all — все плейлисты.\n"
-    "# download_dir — куда скачивать музыку (внутри каждый плейлист — своя папка).\n"
-    "# check_interval — как часто проверять новые песни, секунд (2700 = 45 минут).\n"
+    "# SpotySync Settings.\n"
+    "# allowed — playlist numbers из списка, которые отслеживать и скачивать.\n"
+    "#   Удобнее всего менять их через «choose_playlists.bat».\n"
+    "#   Пример: allowed = 1, 2, 3   |   allowed = all — все playlists.\n"
+    "# download_dir — куда скачивать музыку (внутри каждый playlist — своя папка).\n"
+    "# check_interval — как часто проверять новые songs, секунд (2700 = 45 минут).\n"
     "# download_at_once — сколько песен скачивать одновременно: 1, 2, 3 или 4.\n"
     "#   2–3 ускоряет загрузку; окна Chrome скрываются в трей и не мешают.\n"
 )
 
 ICON_COLORS = {
-    "idle": (29, 185, 84),    # зелёный — работает, всё хорошо
-    "busy": (245, 158, 11),   # оранжевый — идёт проверка
-    "error": (220, 38, 38),   # красный — ошибка
-    "paused": (107, 114, 128),  # серый — работа остановлена пользователем
-    "waiting": (107, 114, 128),  # серый — жду выбора плейлистов / нет интернета / лимит
+    "idle": (29, 185, 84),
+    "busy": (245, 158, 11),
+    "error": (220, 38, 38),
+    "paused": (107, 114, 128),
+    "waiting": (107, 114, 128),
 }
-
 
 def default_download_dir() -> Path:
     home = os.environ.get("USERPROFILE") or str(Path.home())
     return Path(home) / "Music" / "Spotify"
 
-
 def internet_available(timeout: float = 3.5) -> bool:
-    """Быстрая проверка, есть ли интернет (до запуска Chrome и Spotdown).
-
-    Стучимся в два адреса: если хотя бы один ответил (не 5xx), сеть есть.
-    Любая сетевая ошибка/таймаут считаются отсутствием интернета.
-    """
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SpotifyWatcher/5"}
+    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) SpotySync/5"}
     for url in INTERNET_CHECK_URLS:
         try:
             response = requests.head(url, timeout=timeout, allow_redirects=True, headers=headers)
@@ -163,12 +119,6 @@ def internet_available(timeout: float = 3.5) -> bool:
             continue
     return False
 
-
-# --------------------------------------------------------------------------
-# settings.ini
-# --------------------------------------------------------------------------
-
-
 def _settings_lines() -> list[str]:
     if not SETTINGS_FILE.exists():
         return []
@@ -176,7 +126,6 @@ def _settings_lines() -> list[str]:
         return SETTINGS_FILE.read_text(encoding="utf-8-sig").splitlines()
     except OSError:
         return []
-
 
 def ensure_settings_file() -> None:
     if SETTINGS_FILE.exists():
@@ -195,9 +144,7 @@ def ensure_settings_file() -> None:
     except OSError:
         pass
 
-
 def read_setting(key: str, default: str = "") -> str:
-    """Читает значение ключа из settings.ini (терпимо к комментариям и кавычкам)."""
     pattern = re.compile(rf"^{re.escape(key)}\s*[:=]\s*(.*)$", re.IGNORECASE)
     value: Optional[str] = None
     for raw in _settings_lines():
@@ -213,13 +160,7 @@ def read_setting(key: str, default: str = "") -> str:
         value = value[1:-1]
     return value
 
-
 def write_setting(key: str, value: str) -> None:
-    """Записывает key = value в settings.ini, сохраняя комментарии и остальные строки.
-
-    Запись атомарная: планировщик в другом процессе никогда не увидит пустой
-    или недописанный settings.ini.
-    """
     ensure_settings_file()
     line = f"{key} = {value}".rstrip()
     lines = _settings_lines()
@@ -232,14 +173,12 @@ def write_setting(key: str, value: str) -> None:
         lines.append(line)
     app.atomic_write_text(SETTINGS_FILE, "\n".join(lines).rstrip("\n") + "\n")
 
-
 @dataclass
 class Config:
     allowed_raw: str
     download_dir: Path
     interval: int
     download_at_once: int = DEFAULT_DOWNLOAD_AT_ONCE
-
 
 def load_config() -> Config:
     ensure_settings_file()
@@ -252,7 +191,6 @@ def load_config() -> Config:
     except (TypeError, ValueError):
         interval = DEFAULT_INTERVAL
     interval = max(MIN_INTERVAL, interval)
-    # Сколько песен качать одновременно. Понимает и старое имя download_in_one.
     raw_at_once = (
         read_setting("download_at_once", "")
         or read_setting("download_in_one", "")
@@ -265,34 +203,23 @@ def load_config() -> Config:
     at_once = max(1, min(MAX_DOWNLOAD_AT_ONCE, at_once))
     return Config(allowed_raw=allowed_raw, download_dir=download_dir, interval=interval, download_at_once=at_once)
 
-
-# --------------------------------------------------------------------------
-# Служебный JSON состояния (выбранные плейлисты, папки, очередь, итог проверки)
-# --------------------------------------------------------------------------
-
-
 def read_json(path: Path, default):
     try:
         return json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return default
 
-
 def write_json(path: Path, data) -> None:
     app.atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2) + "\n")
-
 
 def read_state() -> dict:
     state = read_json(STATE_FILE, {})
     return state if isinstance(state, dict) else {}
 
-
 _state_thread_lock = threading.RLock()
-
 
 @contextlib.contextmanager
 def _state_lock():
-    """Межпроцессная блокировка watcher_state.json (трей, воркер, окно выбора)."""
     with _state_thread_lock:
         handle = None
         locked = False
@@ -322,8 +249,6 @@ def _state_lock():
                 fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
                 locked = True
         except OSError:
-            # Не удалось открыть/заблокировать lock-файл — не роняем проверку,
-            # просто работаем без межпроцессной блокировки.
             locked = False
         try:
             yield
@@ -347,32 +272,14 @@ def _state_lock():
                 except OSError:
                     pass
 
-
 def update_state(mutate: Callable[[dict], None]) -> dict:
-    """Перечитывает watcher_state.json, применяет mutate и атомарно сохраняет.
-
-    Всё чтение-изменение-запись идёт под межпроцессной блокировкой, поэтому
-    трей, воркер и окно выбора плейлистов не затирают изменения друг друга.
-    """
     with _state_lock():
         state = read_state()
         mutate(state)
         write_json(STATE_FILE, state)
     return state
 
-
-# --------------------------------------------------------------------------
-# Логирование
-# --------------------------------------------------------------------------
-
-
 def rotate_log_file(path: Path, max_bytes: int, keep_bytes: int = 250_000) -> None:
-    """Аккуратно «прокручивает» лог: старый хвост — в .1, сам файл обнуляется.
-
-    Не переименовывает файл (на Windows это мешает другим процессам, у которых
-    лог открыт на дозапись), а копирует хвост в резервную копию и обрезает
-    исходный файл. Открытые в режиме «a» обработчики продолжают писать с начала.
-    """
     try:
         path = Path(path)
         if not path.is_file():
@@ -396,9 +303,8 @@ def rotate_log_file(path: Path, max_bytes: int, keep_bytes: int = 250_000) -> No
     except OSError:
         pass
 
-
 def get_logger(console: bool = True) -> logging.Logger:
-    logger = logging.getLogger("spotify_watcher")
+    logger = logging.getLogger("spotysync")
     logger.setLevel(logging.INFO)
     logger.propagate = False
     for handler in list(logger.handlers):
@@ -422,12 +328,9 @@ def get_logger(console: bool = True) -> logging.Logger:
         logger.addHandler(logging.NullHandler())
     return logger
 
-
 _activity_lock = threading.Lock()
 
-
 def log_activity(message: str) -> None:
-    """Пишет понятную строку в logs.txt: что скачано, что удалено и когда."""
     line = f"{_now_text()}  {message}\n"
     try:
         with _activity_lock:
@@ -437,9 +340,7 @@ def log_activity(message: str) -> None:
     except OSError:
         pass
 
-
 def _downloaded_titles(path: Optional[Path] = None) -> dict[tuple[str, str], str]:
-    """(папка, ссылка) -> исполнитель — название из «Скачанные песни.txt»."""
     path = path or DOWNLOADED_SONGS_FILE
     titles: dict[tuple[str, str], str] = {}
     try:
@@ -454,7 +355,6 @@ def _downloaded_titles(path: Optional[Path] = None) -> dict[tuple[str, str], str
         titles[key] = entry["title"] or key[1]
     return titles
 
-
 def _mark_missing_logged(keys: dict[str, str]) -> None:
     def mutate(current: dict) -> None:
         missing = current.get("missing_logged")
@@ -468,7 +368,6 @@ def _mark_missing_logged(keys: dict[str, str]) -> None:
     except OSError:
         pass
 
-
 def _clear_missing_logged(pkey: str) -> None:
     def mutate(current: dict) -> None:
         missing = current.get("missing_logged")
@@ -480,21 +379,12 @@ def _clear_missing_logged(pkey: str) -> None:
     except OSError:
         pass
 
-
-# --------------------------------------------------------------------------
-# Вспомогательные функции для плейлистов и треков
-# --------------------------------------------------------------------------
-
-
 def playlist_key(playlist) -> str:
     return f"{playlist.kind}:{playlist.playlist_id or playlist.url}"
-
 
 def track_title(track) -> str:
     return f"{track.artists} — {track.name}" if track.artists else track.name
 
-
-# Добавки, которые сайт-загрузчик может приписывать к названию файла/трека.
 _SITE_SUFFIX_RE = re.compile(
     r"(?:\s*[-–—|•·]\s*|\s+)"
     r"(?:[\(\[\{]\s*)?"
@@ -508,24 +398,18 @@ _SITE_BRACKET_SUFFIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-
 def clean_track_title(text: str) -> str:
-    """Убирает добавки вроде «spotdown», «spotdown.org», «spoddown» в конце названия."""
     value = str(text or "")
     previous = None
     while value != previous:
         previous = value
         value = _SITE_BRACKET_SUFFIX_RE.sub("", value)
         value = _SITE_SUFFIX_RE.sub("", value)
-    # Если от названия ничего не осталось (трек назывался только «Spotdown») —
-    # возвращаем исходный текст, чтобы не получить пустое имя.
     return value.strip() or str(text or "").strip()
-
 
 def file_title(track) -> str:
     title = f"{track.artists} - {track.name}" if track.artists else track.name
     return clean_track_title(title)
-
 
 _WINDOWS_RESERVED = {
     "CON",
@@ -536,9 +420,7 @@ _WINDOWS_RESERVED = {
     *(f"LPT{i}" for i in range(1, 10)),
 }
 
-
 def safe_name(text: str, max_len: int = 100, fallback: str = "Без названия") -> str:
-    """Убирает символы, запрещённые в именах файлов/папок Windows."""
     cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", text or "")
     cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
     if not cleaned:
@@ -546,20 +428,11 @@ def safe_name(text: str, max_len: int = 100, fallback: str = "Без назва�
     cleaned = cleaned[:max_len].rstrip(" .")
     if not cleaned:
         return fallback
-    # Зарезервированные имена Windows (CON, PRN, AUX, NUL, COM1…, LPT1…) —
-    # с расширением или без — нельзя использовать как имя файла/папки.
     if cleaned.split(".", 1)[0].strip().upper() in _WINDOWS_RESERVED:
         cleaned = "_" + cleaned
     return cleaned[:max_len] or fallback
 
-
 def folders_for(playlists, known_folders: Optional[dict] = None) -> dict[str, str]:
-    """Возвращает {ключ плейлиста: уникальное имя папки}.
-
-    Если плейлист уже получал папку раньше (она записана в watcher_state.json),
-    имя папки сохраняется прежним — так скачанные файлы не расползаются по
-    разным папкам при смене выбора или переименовании плейлиста.
-    """
     known = known_folders if isinstance(known_folders, dict) else {}
     result: dict[str, str] = {}
     used: set[str] = set()
@@ -576,9 +449,7 @@ def folders_for(playlists, known_folders: Optional[dict] = None) -> dict[str, st
         result[key] = name
     return result
 
-
 def resolve_selection(playlists, allowed_raw: str):
-    """По значению allowed возвращает (выбранные, номера, неизвестные, флаг all)."""
     numbers, bad, all_flag = app.parse_allowed(allowed_raw, len(playlists))
     if all_flag:
         chosen = list(playlists)
@@ -587,17 +458,10 @@ def resolve_selection(playlists, allowed_raw: str):
         chosen = [playlist for playlist in playlists if playlist.number in wanted]
     return chosen, numbers, bad, all_flag
 
-
 def prepare_selection(playlists, config: Config, state: dict, logger) -> tuple[list, str]:
-    """Выбирает плейлисты для наблюдения с учётом сохранённых ключей.
-
-    Номера в settings.ini могут сдвинуться, если в Spotify появился новый
-    плейлист. Поэтому выбранные плейлисты запоминаются по их ID, и пока
-    строка allowed не изменилась, наблюдаем именно за ними.
-    """
     raw = (config.allowed_raw or "").strip()
     if not raw:
-        return [], "плейлисты не выбраны (allowed в settings.ini пуст)"
+        return [], "no playlists selected (allowed в settings.ini пуст)"
 
     normalized = raw.lower().replace("ё", "е")
     all_flag = normalized in ("all", "все")
@@ -617,22 +481,22 @@ def prepare_selection(playlists, config: Config, state: dict, logger) -> tuple[l
         missing = keys - {playlist_key(p) for p in playlists}
         if missing:
             logger.warning(
-                "  Часть выбранных плейлистов не найдена в списке Spotify: %s",
+                "  Часть выбранных playlists not foundа в списке Spotify: %s",
                 ", ".join(sorted(missing)),
             )
         if not chosen:
-            return [], "выбранные плейлисты не найдены в Spotify — запустите «Поменять песни.bat»"
+            return [], "selected playlists not found в Spotify — run «choose_playlists.bat»"
         return chosen, ""
 
     chosen, _numbers, bad, _flag = resolve_selection(playlists, raw)
     if bad:
         logger.warning(
-            "  В settings.ini пропущены неизвестные номера: %s (всего плейлистов: %s)",
+            "  В settings.ini пропущены неизвестные номера: %s (всего playlists: %s)",
             ", ".join(bad),
             len(playlists),
         )
     if not chosen:
-        return [], "в settings.ini не осталось корректных номеров плейлистов"
+        return [], "в settings.ini не осталось корректных номеров playlists"
     state.update(
         allowed_signature=raw,
         all=False,
@@ -640,25 +504,12 @@ def prepare_selection(playlists, config: Config, state: dict, logger) -> tuple[l
     )
     return chosen, ""
 
-
-# --------------------------------------------------------------------------
-# Три текстовых файла: «Новые песни», «Старые песни», «Скачанные песни»
-# --------------------------------------------------------------------------
-
 SECTION_RE = re.compile(r"^\[(.+)\](?:\s*\(\d+\))?\s*$")
-
 
 def _atomic_write_text(path: Path, text: str) -> None:
     app.atomic_write_text(path, text)
 
-
 def parse_songs_file(path: Path) -> dict[str, dict[str, str]]:
-    """Читает файл песен. Возвращает {папка плейлиста: {ссылка: подпись}}.
-
-    Формат:
-        [Название плейлиста] (3)
-        Исполнитель — Название | https://open.spotify.com/track/...
-    """
     sections: dict[str, dict[str, str]] = {}
     try:
         text = path.read_text(encoding="utf-8-sig", errors="replace")
@@ -669,8 +520,6 @@ def parse_songs_file(path: Path) -> dict[str, dict[str, str]]:
         line = raw.strip()
         if not line:
             continue
-        # Строка песни: «Исполнитель — Название | https://...». Проверяем её раньше
-        # комментариев: название может начинаться с «#» (например, «#SSdaRealest»).
         if current is not None and " | " in line:
             title, url = line.rsplit(" | ", 1)
             url = url.strip()
@@ -686,7 +535,6 @@ def parse_songs_file(path: Path) -> dict[str, dict[str, str]]:
             continue
     return sections
 
-
 def write_songs_file(path: Path, sections: dict[str, dict[str, str]], header_lines: list[str]) -> None:
     total = sum(len(tracks) for tracks in sections.values())
     lines = [f"# {line}" for line in header_lines]
@@ -699,16 +547,7 @@ def write_songs_file(path: Path, sections: dict[str, dict[str, str]], header_lin
         lines.append("")
     _atomic_write_text(path, "\n".join(lines).rstrip("\n") + "\n")
 
-
 def _parse_downloaded_line(line: str) -> Optional[dict]:
-    """Разбирает строку «Скачанные песни.txt»: дата | плейлист | название | ссылка | файл.
-
-    Название песни может само содержать « | » (например, «Song | Remix»),
-    поэтому два последних поля (ссылку и файл) отделяем справа (rsplit), а не
-    фиксированными индексами. Папка плейлиста « | » содержать не может (имя
-    папки очищается safe_name), поэтому остаток после второго « | » — это
-    название целиком.
-    """
     line = (line or "").strip()
     if not line or line.startswith("#"):
         return None
@@ -726,22 +565,13 @@ def _parse_downloaded_line(line: str) -> Optional[dict]:
         return None
     return {"at": at, "folder": folder, "title": title, "url": url, "file": file_path}
 
-
 def _downloaded_line_key(line: str) -> Optional[tuple[str, str]]:
-    """(папка, ссылка) из строки «Скачанные песни.txt» или None."""
     entry = _parse_downloaded_line(line)
     if entry is None:
         return None
     return entry["folder"], entry["url"]
 
-
 def read_downloaded_entries(path: Optional[Path] = None) -> dict[tuple[str, str], str]:
-    """(папка плейлиста, ссылка) -> путь к файлу из «Скачанные песни.txt».
-
-    Если для одной песни в файле несколько строк (например, файл перекачали
-    в другое место), берётся последняя. Путь может быть как абсолютным (старые
-    записи), так и относительным от download_dir (новые записи).
-    """
     path = path or DOWNLOADED_SONGS_FILE
     entries: dict[tuple[str, str], str] = {}
     try:
@@ -755,13 +585,10 @@ def read_downloaded_entries(path: Optional[Path] = None) -> dict[tuple[str, str]
         entries[(entry["folder"], entry["url"])] = entry["file"]
     return entries
 
-
 _mp3_check_cache: dict[tuple[str, int, int], bool] = {}
 _mp3_cache_lock = threading.Lock()
 
-
 def resolve_downloaded_path(file_path: str, download_dir: Optional[Path] = None) -> Optional[Path]:
-    """Путь к скачанному файлу: абсолютный — как есть, относительный — от download_dir."""
     if not file_path:
         return None
     path = Path(file_path)
@@ -771,14 +598,7 @@ def resolve_downloaded_path(file_path: str, download_dir: Optional[Path] = None)
         path = Path(download_dir) / path
     return path
 
-
 def downloaded_file_ok(file_path: str, download_dir: Optional[Path] = None) -> bool:
-    """Файл из «Скачанные песни.txt» реально лежит на диске и является целым MP3.
-
-    Проверяются минимальный размер и сигнатура MP3 (ID3 / frame sync), а не
-    просто «размер > 0». Результат кэшируется по (путь, размер, mtime), чтобы
-    не читать все файлы заново на каждой проверке.
-    """
     path = resolve_downloaded_path(file_path, download_dir)
     if path is None:
         return False
@@ -800,31 +620,20 @@ def downloaded_file_ok(file_path: str, download_dir: Optional[Path] = None) -> b
         _mp3_check_cache[cache_key] = valid
     return valid
 
-
 def read_downloaded_keys(path: Optional[Path] = None) -> set[tuple[str, str]]:
-    """Множество (папка плейлиста, ссылка) уже скачанных песен."""
     return set(read_downloaded_entries(path))
 
-
 DOWNLOADED_HEADER = (
-    "# Скачанные песни — что уже скачано\n"
-    "# Формат строки: дата | плейлист | исполнитель — название | ссылка | файл\n"
+    "# Downloaded songs — что уже downloaded\n"
+    "# Формат строки: date | playlist | artist — title | URL | file\n"
     "\n"
 )
 
-
 def stored_download_path(output: Path, download_dir: Path) -> str:
-    """Путь для записи в журнал: относительный от download_dir, если возможно.
-
-    Относительные пути позволяют перенести папку с музыкой (или поменять
-    download_dir) без перекачивания всей библиотеки. Старые абсолютные записи
-    продолжают работать.
-    """
     try:
         return str(Path(output).resolve().relative_to(Path(download_dir).resolve()))
     except (ValueError, OSError):
         return str(output)
-
 
 def append_downloaded(
     folder: str,
@@ -834,7 +643,6 @@ def append_downloaded(
     at: Optional[str] = None,
     keys: Optional[set[tuple[str, str]]] = None,
 ) -> bool:
-    """Дописывает песню в «Скачанные песни.txt» (O(1) на песню). Возвращает True, если добавили."""
     key = (folder, url)
     if keys is None:
         keys = read_downloaded_keys()
@@ -864,18 +672,11 @@ def append_downloaded(
     keys.add(key)
     return True
 
-
-# --------------------------------------------------------------------------
-# Процессы, PID-файлы, блокировки
-# --------------------------------------------------------------------------
-
-
 def read_pid_file(path: Path) -> int:
     try:
         return int(path.read_text(encoding="utf-8").strip().splitlines()[0])
     except (OSError, ValueError, IndexError):
         return 0
-
 
 def is_pid_running(pid: int) -> bool:
     if pid <= 0:
@@ -890,8 +691,6 @@ def is_pid_running(pid: int) -> bool:
             kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
             handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
             if not handle:
-                # Процесс существует, но открыт с другими правами (например,
-                # запущен от администратора) — это не «процесс не запущен».
                 return ctypes.get_last_error() == ERROR_ACCESS_DENIED
             try:
                 code = ctypes.c_ulong()
@@ -907,21 +706,16 @@ def is_pid_running(pid: int) -> bool:
     except OSError:
         return False
 
-
 def is_running() -> bool:
-    """Запущено ли трей-приложение (по watcher.lock)."""
     return is_pid_running(read_pid_file(LOCK_FILE))
 
-
 def acquire_pid_lock(path: Path, logger=None, what: str = "Watcher") -> bool:
-    """Атомарно создаёт PID-файл (O_CREAT|O_EXCL), чтобы два экземпляра не стартовали разом."""
     for _ in range(4):
         try:
             fd = os.open(str(path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
         except FileExistsError:
             pid = read_pid_file(path)
             if not pid:
-                # Файл только что создан другим процессом и ещё не дописан.
                 time.sleep(0.15)
                 pid = read_pid_file(path)
             if pid == os.getpid():
@@ -937,7 +731,7 @@ def acquire_pid_lock(path: Path, logger=None, what: str = "Watcher") -> bool:
             continue
         except OSError as exc:
             if logger is not None:
-                logger.error("Не удалось создать файл блокировки %s: %s", path.name, exc)
+                logger.error("Не удалось создать file блокировки %s: %s", path.name, exc)
             return False
         try:
             os.write(fd, f"{os.getpid()}\n".encode("ascii"))
@@ -947,9 +741,8 @@ def acquire_pid_lock(path: Path, logger=None, what: str = "Watcher") -> bool:
             os.close(fd)
         return True
     if logger is not None:
-        logger.warning("%s: не удалось захватить файл блокировки %s.", what, path.name)
+        logger.warning("%s: failed захватить file блокировки %s.", what, path.name)
     return False
-
 
 def release_pid_lock(path: Path) -> None:
     if read_pid_file(path) == os.getpid():
@@ -958,9 +751,7 @@ def release_pid_lock(path: Path) -> None:
         except OSError:
             pass
 
-
 def kill_process_tree(pid: int) -> bool:
-    """Завершает процесс и все его дочерние процессы (Chrome, Playwright и т. п.)."""
     if pid <= 0 or not is_pid_running(pid):
         return False
     if os.name == "nt":
@@ -979,7 +770,6 @@ def kill_process_tree(pid: int) -> bool:
             return False
     return True
 
-
 def _python_for_background() -> Path:
     executable = Path(sys.executable)
     if os.name == "nt":
@@ -988,13 +778,7 @@ def _python_for_background() -> Path:
             return pythonw
     return executable
 
-
 def _redirect_streams_to_log() -> None:
-    """В pythonw у stdout/stderr нет консоли — направляем их в watcher_console.log.
-
-    Отдельный файл нужен, чтобы не держать открытым watcher.log во время его
-    «прокрутки» (rotate_log_file) и не терять строки из print().
-    """
     if sys.stdout is not None and sys.stderr is not None:
         return
     rotate_log_file(CONSOLE_LOG_FILE, ACTIVITY_LOG_MAX_BYTES)
@@ -1007,14 +791,7 @@ def _redirect_streams_to_log() -> None:
     if sys.stderr is None:
         sys.stderr = stream
 
-
 class _BrowserLock:
-    """Файловая блокировка профиля .browser_profile.
-
-    Профиль одновременно используют проверка (--worker) и окно выбора
-    плейлистов (--choose). Блокировка не даёт им открыть один и тот же
-    профиль Chrome одновременно.
-    """
 
     def __init__(self, wait: float = 0.0):
         self.wait = wait
@@ -1069,26 +846,17 @@ class _BrowserLock:
     def __exit__(self, exc_type, exc, tb) -> None:
         self.release()
 
-
-# --------------------------------------------------------------------------
-# Очередь, состояние и скачивание
-# --------------------------------------------------------------------------
-
-
 def _save_pending(pending: dict) -> None:
     try:
         update_state(lambda state: state.__setitem__("pending", pending))
     except OSError:
         pass
 
-
 def _save_failed(failed: dict) -> None:
-    """Песни, которые скачать нельзя (например, слишком длинные)."""
     try:
         update_state(lambda state: state.__setitem__("failed", failed))
     except OSError:
         pass
-
 
 def _save_last_result(summary: dict, checked_at: str) -> None:
     result = {
@@ -1122,13 +890,10 @@ def _save_last_result(summary: dict, checked_at: str) -> None:
     except OSError:
         pass
 
-
 def _save_selection_state(state: dict, folders: dict, config: Config) -> None:
-    """Сохраняет выбранные плейлисты и папки, не затирая чужие изменения."""
     signature = (config.allowed_raw or "").strip()
 
     def mutate(current: dict) -> None:
-        # Если пользователь уже успел поменять выбор в другом окне — не затираем его.
         if current.get("allowed_signature") in (None, "", state.get("allowed_signature")):
             current["allowed_signature"] = state.get("allowed_signature", signature)
             current["all"] = bool(state.get("all"))
@@ -1143,13 +908,7 @@ def _save_selection_state(state: dict, folders: dict, config: Config) -> None:
     except OSError:
         pass
 
-
 def _record_user_action(reason: str) -> None:
-    """Загрузчику нужен пользователь (например, галочка «я не робот») — пишем в state.
-
-    Трей видит этот флаг и показывает уведомление; окно загрузчика к этому
-    моменту уже показано.
-    """
 
     def mutate(state: dict) -> None:
         state["needs_user_action"] = {"reason": reason, "at": _now_text()}
@@ -1159,19 +918,11 @@ def _record_user_action(reason: str) -> None:
     except OSError:
         pass
 
-
 def _default_client_factory(logger, index: int = 0, on_user_action: Optional[Callable[[str], None]] = None) -> SpotdownClient:
-    """Загрузчик Spotdown для потока index: у каждого потока свой профиль и окно.
-
-    Окно запускается в режиме --app (отдельное окно с нашим заголовком и
-    иконкой, без вкладок) и сразу скрывается в трей. Если Cloudflare просит
-    подтверждение «я не робот», окно само покажется, а после проверки снова
-    скроется.
-    """
     profile_dir = None
     if index > 0:
         profile_dir = BASE_DIR / f".spotdown_profile_{index + 1}"
-    title = "Spotify Watcher — загрузка"
+    title = "SpotySync — download"
     if index > 0:
         title += f" ({index + 1})"
     client = SpotdownClient(
@@ -1185,7 +936,6 @@ def _default_client_factory(logger, index: int = 0, on_user_action: Optional[Cal
     client.start()
     return client
 
-
 def _candidate(folder: str, track) -> dict:
     return {
         "folder": folder,
@@ -1196,42 +946,30 @@ def _candidate(folder: str, track) -> dict:
         "artists": track.artists,
     }
 
-
 def _now_text() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-
 def filename_for_candidate(file_title_value: str) -> str:
-    """Имя mp3-файла для песни: «Исполнитель - Название.mp3» без добавок сайта."""
     cleaned = clean_track_title(file_title_value or "")
     return f"{safe_name(cleaned, 120, 'track')}.mp3"
 
-
 _PERMANENT_ERROR_MARKERS = (
-    "слишком длинный",
+    "too long",
     "too long",
     "no songs found",
     "not found for the specified",
     "song not found",
     "track not found",
-    "не смог распознать",
+    "could not распознать",
     "нельзя скачать",
     "unsupported",
     "invalid url",
     "доступ запрещён",
 )
 
-
 def is_permanent_error(message: str) -> bool:
-    """Похоже ли сообщение об ошибке на постоянную (трек нельзя получить через Spotdown)."""
     text = str(message or "").lower()
     return any(marker in text for marker in _PERMANENT_ERROR_MARKERS)
-
-
-# --------------------------------------------------------------------------
-# Кэш токена и списка плейлистов Spotify (чтобы не запускать Chrome каждую проверку)
-# --------------------------------------------------------------------------
-
 
 def serialize_playlists(playlists) -> list[dict]:
     result: list[dict] = []
@@ -1247,10 +985,9 @@ def serialize_playlists(playlists) -> list[dict]:
                     "playlist_id": str(playlist.playlist_id or ""),
                 }
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
     return result
-
 
 def deserialize_playlists(items) -> list:
     playlists = []
@@ -1274,9 +1011,7 @@ def deserialize_playlists(items) -> list:
             continue
     return playlists
 
-
 def save_spotify_cache(playlists, token: str) -> None:
-    """Сохраняет токен и список плейлистов Spotify в watcher_state.json."""
     if not token:
         return
 
@@ -1292,9 +1027,7 @@ def save_spotify_cache(playlists, token: str) -> None:
     except OSError:
         pass
 
-
 def load_spotify_cache(max_age: float = TOKEN_TTL_SECONDS) -> Optional[tuple[list, str]]:
-    """Возвращает (плейлисты, token) из кэша, если он ещё свежий, иначе None."""
     cache = read_state().get("spotify_cache")
     if not isinstance(cache, dict):
         return None
@@ -1312,9 +1045,7 @@ def load_spotify_cache(max_age: float = TOKEN_TTL_SECONDS) -> Optional[tuple[lis
         return None
     return playlists, token
 
-
 def _new_progress(total: int, started_at: str) -> dict:
-    """Состояние текущей загрузки — его читает трей, чтобы показать прогресс."""
     return {
         "active": True,
         "total": total,
@@ -1334,16 +1065,13 @@ def _new_progress(total: int, started_at: str) -> dict:
         "partials": [],
     }
 
-
 def _save_progress(progress: dict) -> None:
     try:
         update_state(lambda state: state.__setitem__("progress", progress))
     except OSError:
         pass
 
-
 def _deactivate_progress() -> None:
-    """Помечает прогресс как неактивный (проверка закончилась или прервалась)."""
 
     def mutate(state: dict) -> None:
         progress = state.get("progress")
@@ -1358,15 +1086,7 @@ def _deactivate_progress() -> None:
     except OSError:
         pass
 
-
 def _remove_partial_files(download_dir: Optional[Path] = None) -> None:
-    """Удаляет только «свои» недокачанные .part после остановки или перезапуска.
-
-    Раньше здесь был rglob("*.part") по всей папке музыки: это могло задеть
-    чужие .part и подвисало на большой библиотеке. Теперь удаляются только
-    файлы, которые текущая/прерванная проверка реально создавала: активные
-    .part из progress.partials и .part для песен из очереди pending.
-    """
     try:
         if download_dir is None:
             download_dir = load_config().download_dir
@@ -1407,7 +1127,6 @@ def _remove_partial_files(download_dir: Optional[Path] = None) -> None:
     except OSError:
         pass
 
-
 def _download_candidates(
     config: Config,
     candidates: list[dict],
@@ -1422,29 +1141,6 @@ def _download_candidates(
     save_failed: Optional[Callable[[dict], None]] = None,
     stats: Optional[dict] = None,
 ) -> tuple[dict, int, int, int, bool]:
-    """Скачивает кандидатов в порядке очереди, по одной или по несколько сразу.
-
-    Сколько песен качать одновременно, задаёт настройка download_at_once
-    в settings.ini (1–4). Для каждой параллельной загрузки запускается свой
-    загрузчик Spotdown, поэтому потоки не мешают друг другу.
-    Песня считается скачанной только после того, как файл целиком сохранён
-    и добавлен в «Скачанные песни.txt». Недокачанное не засчитывается:
-    временный .part удаляется, песня остаётся в очереди и качается заново.
-    Если файл с таким именем уже лежит в папке, но записи о нём в
-    «Скачанные» нет — он заменяется новой загрузкой.
-
-    Возвращает (pending, ok, failed, already, rate_limited).
-    Если передан progress, после каждого шага обновляет его и сохраняет —
-    так трей видит, какая песня качается и сколько осталось.
-    Если передан stats, в него пишутся подробности: rate_limit_seconds,
-    window_closed (окно Spotdown закрыли), abort_message.
-
-    Временные ошибки (5xx, сеть, Cloudflare) НЕ снимают песню с очереди
-    навсегда: она остаётся в pending и пробуется в следующем цикле. После
-    MAX_TRANSIENT_STREAK временных ошибок подряд батч прерывается до
-    следующего цикла (оставшиеся песни возвращаются в очередь без штрафа).
-    Закрытое окно Spotdown прерывает батч сразу и тоже не тратит попытки.
-    """
     stats = stats if isinstance(stats, dict) else {}
     now = _now_text()
     ok = failed = already = 0
@@ -1486,13 +1182,6 @@ def _download_candidates(
                 pass
 
     def mark_transient(cand: dict, message: str) -> str:
-        """Временная ошибка: файл не засчитан, песня остаётся в очереди.
-
-        В failed_state такие песни НЕ переносятся: 5xx/сеть/Cloudflare — это
-        не «нельзя скачать навсегда». Песня просто пропускается до следующего
-        цикла. После MAX_TRANSIENT_STREAK ошибок подряд батч прерывается,
-        чтобы не долбить упавший сервис десятками запросов.
-        """
         nonlocal failed, transient_streak, abort_message
         folder = cand["folder"]
         url = cand["url"]
@@ -1510,7 +1199,7 @@ def _download_candidates(
             cand["file"] = ""
             if transient_streak >= MAX_TRANSIENT_STREAK and not abort_message:
                 abort_message = (
-                    f"временные ошибки подряд ({transient_streak}: {message}) — "
+                    f"временные errors подряд ({transient_streak}: {message}) — "
                     "остальное повторю в следующем цикле"
                 )
                 logger.warning("  %s", abort_message)
@@ -1518,28 +1207,26 @@ def _download_candidates(
         return "failed"
 
     def mark_window_closed(cand: dict, output: Optional[Path] = None) -> str:
-        """Окно загрузчика закрыли: прерываем весь батч, попытки не тратим."""
         nonlocal abort_message, window_closed
         if output is not None:
             unlink_partial(output)
         folder = cand["folder"]
         url = cand["url"]
         pkey = f"{folder}|{url}"
-        reason = "окно загрузчика Spotdown закрыто — проверка прервана, песни остались в очереди"
+        reason = "downloader window Spotdown closed — check прервана, songs остались в очереди"
         with lock:
             window_closed = True
             abort_message = reason
-            cand["status"] = "pending: окно загрузчика Spotdown закрыто"
+            cand["status"] = "pending: downloader window Spotdown closed"
             cand["file"] = ""
             entry = pending.setdefault(pkey, dict(cand))
             entry.setdefault("attempts", 0)
             entry["last_error"] = reason
             save_pending(pending)
-        logger.warning("    Окно загрузчика Spotdown закрыто — прерываю проверку, песни остались в очереди.")
+        logger.warning("    Окно downloaderа Spotdown closed — прерываю проверку, songs остались в очереди.")
         return "abort"
 
     def download_step(cand: dict, client, output: Path) -> str:
-        """Скачивает одну песню и записывает результат (вызывается под partial-флагом)."""
         nonlocal rate_limited, rate_limit_seconds, ok, failed, transient_streak, window_closed, abort_message
         folder = cand["folder"]
         url = cand["url"]
@@ -1547,7 +1234,6 @@ def _download_candidates(
         key = (folder, url)
         title = cand.get("title") or url
 
-        # 4. Скачиваем (у каждого потока свой загрузчик Spotdown).
         logger.info("  Скачиваю [%s] %s", folder, title)
         try:
             produced = client.download_track(url, output, logger=logger)
@@ -1564,7 +1250,7 @@ def _download_candidates(
                 rate_limit_seconds = max(rate_limit_seconds, wait_seconds)
                 failed += 1
                 logger.warning(
-                    "  %s — остальные песни подождут следующего цикла (лимит снимется примерно через %s сек.).",
+                    "  %s — остальные songs подождут следующего цикла (лимит снимется примерно через %s сек.).",
                     message,
                     wait_seconds,
                 )
@@ -1600,22 +1286,20 @@ def _download_candidates(
                 }
                 save_failed(failed_state)
             return "failed"
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             unlink_partial(output)
             message = str(exc) or exc.__class__.__name__
-            if "окно загрузчика spotdown закрыто" in message.lower():
+            if "downloader window spotdown closed" in message.lower():
                 return mark_window_closed(cand)
-            logger.error("    Ошибка: %s — файл не засчитан, перекачаю в следующий раз", message)
+            logger.error("    Ошибка: %s — file не засчитан, перекачаю в следующий раз", message)
             return mark_transient(cand, message)
 
-        # 5. Файл должен быть целиком на диске: download_track пишет во временный
-        #    .part и заменяет им старый файл только после полной загрузки.
         if produced != output:
             try:
                 os.replace(produced, output)
             except OSError as exc:
                 unlink_partial(output)
-                message = f"не удалось сохранить файл: {exc}"
+                message = f"failed сохранить file: {exc}"
                 logger.error("    %s", message)
                 return mark_transient(cand, message)
         try:
@@ -1624,16 +1308,15 @@ def _download_candidates(
             size = 0
         if size <= 0 or not is_valid_mp3_file(output):
             unlink_partial(output)
-            message = "файл получился пустым или повреждённым"
+            message = "file получился пустым или повреждённым"
             logger.error("    %s — перекачаю в следующий раз", message)
             return mark_transient(cand, message)
 
-        # 6. Обязательно после успешной загрузки — запись в «Скачанные песни.txt».
         stored_path = stored_download_path(output, config.download_dir)
         with lock:
             appended = append_downloaded(folder, title, url, stored_path, at=now, keys=downloaded_keys)
             if not appended and key not in downloaded_keys:
-                message = "не удалось записать в «Скачанные песни.txt»"
+                message = "failed записать в «downloaded_songs.txt»"
                 logger.error("    Файл скачан, но %s — перекачаю в следующий раз", message)
                 return mark_transient(cand, message)
             downloaded_ok.add(key)
@@ -1646,12 +1329,11 @@ def _download_candidates(
             pending.pop(pkey, None)
             save_pending(pending)
             _clear_missing_logged(pkey)
-        log_activity(f"Скачана песня: [{folder}] {title} → {output}")
+        log_activity(f"Скачана song: [{folder}] {title} → {output}")
         logger.info("    Сохранено: %s (%.1f МБ)", output, size / 1024 / 1024)
         return "ok"
 
     def attempt(cand: dict, client) -> str:
-        """Одна песня. Возвращает ok / already / failed / limited / abort / pending."""
         nonlocal already, transient_streak, abort_message
         folder = cand["folder"]
         url = cand["url"]
@@ -1660,7 +1342,6 @@ def _download_candidates(
         title = cand.get("title") or url
         file_title_value = cand.get("file_title") or title
 
-        # 1. Песня уже записана в «Скачанные песни.txt», и файл на месте?
         with lock:
             if key in downloaded_ok:
                 cand["status"] = "already"
@@ -1671,24 +1352,22 @@ def _download_candidates(
                 save_pending(pending)
                 return "already"
 
-        # 2. Папка плейлиста.
         folder_path = config.download_dir / folder
         try:
             folder_path.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            message = f"не удалось создать папку {folder_path}: {exc}"
+            message = f"failed создать папку {folder_path}: {exc}"
             logger.error("    %s", message)
             return mark_transient(cand, message)
 
         output = folder_path / filename_for_candidate(file_title_value)
         if output.exists():
             logger.info(
-                "  [%s] %s — файл уже есть в папке, но не записан в «Скачанные» — перекачиваю и заменю",
+                "  [%s] %s — file уже есть в папке, но не записан в «Скачанные» — перекачиваю и заменю",
                 folder,
                 title,
             )
 
-        # 3. Лимит Spotdown (429) или батч уже прерван — остальные треки ждут следующего цикла.
         with lock:
             if rate_limited or abort_message:
                 reason = "лимит Spotdown, попробую в следующем цикле" if rate_limited else abort_message
@@ -1701,12 +1380,10 @@ def _download_candidates(
 
         if client is None:
             with lock:
-                abort_message = "не удалось запустить загрузчик Spotdown"
+                abort_message = "failed to start downloader Spotdown"
             logger.error("  %s", abort_message)
             return "abort"
 
-        # Помечаем .part как активный, чтобы «Остановить»/«Перезапустить» удалили
-        # только наши недокачанные файлы, а не все .part в папке музыки.
         partial_key = str(output.with_name(output.name + ".part"))
         with lock:
             partials = progress.setdefault("partials", [])
@@ -1728,8 +1405,6 @@ def _download_candidates(
         with lock:
             done = int(progress.get("done") or 0)
             elapsed = max(time.monotonic() - run_started, 0.0)
-            # При нескольких потоках за elapsed обработано done песен, то есть
-            # на одну песню в среднем ушло elapsed * workers / done (а не elapsed / done).
             average = (elapsed * workers / done) if done else 0.0
             remaining = max(total - done, 0)
             progress["avg_seconds"] = round(average, 1)
@@ -1796,8 +1471,8 @@ def _download_candidates(
                             client = client_factory(logger, index)
                         except TypeError:
                             client = client_factory(logger)
-                    except Exception as exc:  # noqa: BLE001
-                        message = f"не удалось запустить загрузчик Spotdown: {exc}"
+                    except Exception as exc:
+                        message = f"failed to start downloader Spotdown: {exc}"
                         logger.error("  %s", message)
                         with lock:
                             if not abort_message:
@@ -1818,7 +1493,7 @@ def _download_candidates(
             if client is not None:
                 try:
                     client.close()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
 
     threads: list[threading.Thread] = []
@@ -1846,13 +1521,7 @@ def _download_candidates(
         finish_progress()
     return pending, ok, failed, already, rate_limited
 
-# --------------------------------------------------------------------------
-# Одна проверка: три txt-файла, сравнение, скачивание
-# --------------------------------------------------------------------------
-
-
 def _clear_runtime_flags() -> None:
-    """Убирает временные флаги «нужен вход»/«нужна проверка» из state."""
 
     def mutate(state: dict) -> None:
         state.pop("needs_login", None)
@@ -1863,13 +1532,11 @@ def _clear_runtime_flags() -> None:
     except OSError:
         pass
 
-
 def scan_once(
     config: Optional[Config] = None,
     logger: Optional[logging.Logger] = None,
     client_factory: Optional[Callable] = None,
 ) -> dict:
-    """Проверяет выбранные плейлисты, обновляет txt-файлы и скачивает новое."""
     config = config or load_config()
     logger = logger or get_logger()
     if client_factory is None:
@@ -1911,14 +1578,12 @@ def scan_once(
         _save_last_result(summary, checked_at)
         return summary
 
-    # 0. Пустой allowed — это не ошибка, а ожидание выбора плейлистов.
     if not (config.allowed_raw or "").strip():
         summary["waiting"] = True
-        summary["message"] = "плейлисты не выбраны (allowed в settings.ini пуст)"
-        logger.warning("  %s — запустите «Поменять песни.bat».", summary["message"])
+        summary["message"] = "no playlists selected (allowed в settings.ini пуст)"
+        logger.warning("  %s — run «choose_playlists.bat».", summary["message"])
         return finish()
 
-    # 1. Действующий лимит Spotdown — не дёргаем сервис раньше времени.
     state = read_state()
     now_ts = time.time()
     rate_until = int(state.get("rate_limited_until") or 0)
@@ -1927,15 +1592,14 @@ def scan_once(
         summary["rate_limited_until"] = rate_until
         summary["pending"] = len(state.get("pending") or {}) if isinstance(state.get("pending"), dict) else 0
         until_text = datetime.fromtimestamp(rate_until).strftime("%H:%M")
-        summary["message"] = f"Spotdown временно ограничил загрузки — повторю после {until_text}"
+        summary["message"] = f"Spotdown временно ограничил downloads — повторю после {until_text}"
         logger.warning("  %s", summary["message"])
         return finish()
 
-    # 2. Сначала проверяем интернет: без сети Chrome и Spotdown не запускаем.
     if not internet_available():
         summary["offline"] = True
         summary["pending"] = len(state.get("pending") or {}) if isinstance(state.get("pending"), dict) else 0
-        summary["message"] = "нет подключения к интернету — проверю позже"
+        summary["message"] = "нет подключения к internetу — проверю позже"
         logger.warning("  %s", summary["message"])
         return finish()
 
@@ -1943,7 +1607,6 @@ def scan_once(
         pass
 
     def request_playlists(force_browser: bool = False):
-        """Возвращает (playlists, token, from_cache)."""
         if not force_browser:
             cached = load_spotify_cache()
             if cached is not None:
@@ -1974,15 +1637,15 @@ def scan_once(
         playlists, token, from_cache = request_playlists()
     except _SpotifyBusy:
         summary["busy"] = True
-        summary["error"] = "Spotify сейчас занят (открыто окно выбора плейлистов)"
-        logger.info("  %s — проверка повторится чуть позже.", summary["error"])
+        summary["error"] = "Spotify is busy (playlist selection window is open)"
+        logger.info("  %s — check повторится чуть позже.", summary["error"])
         return summary
     except app.UserCancelled as exc:
         summary["error"] = f"вход отменён: {exc}"
         logger.warning("  %s", summary["error"])
         return finish()
-    except Exception as exc:  # noqa: BLE001
-        summary["error"] = f"не удалось получить список плейлистов: {exc}"
+    except Exception as exc:
+        summary["error"] = f"failed получить список playlists: {exc}"
         logger.error("  %s", summary["error"])
         return finish()
 
@@ -1990,7 +1653,7 @@ def scan_once(
         logger.info("  Использую сохранённый токен Spotify (без запуска браузера).")
 
     if not playlists:
-        summary["error"] = "плейлистов не найдено"
+        summary["error"] = "playlists not foundо"
         logger.warning("  %s", summary["error"])
         return finish()
 
@@ -1998,7 +1661,7 @@ def scan_once(
     chosen, selection_error = prepare_selection(playlists, config, state, logger)
     if selection_error or not chosen:
         _save_selection_state(state, {}, config)
-        summary["error"] = selection_error or "плейлисты не выбраны"
+        summary["error"] = selection_error or "no playlists selected"
         logger.warning("  %s", summary["error"])
         return finish()
 
@@ -2007,14 +1670,12 @@ def scan_once(
     _save_selection_state(state, folders, config)
 
     old_sections = parse_songs_file(OLD_SONGS_FILE)
-    baseline = not old_sections  # «Старые песни» пусты/отсутствуют — самый первый запуск
+    baseline = not old_sections
 
-    # Что уже скачано — смотрим в «Скачанные песни.txt» и проверяем, что файл на месте.
     downloaded_entries = read_downloaded_entries(DOWNLOADED_SONGS_FILE)
     downloaded_ok = {
         key for key, fp in downloaded_entries.items() if downloaded_file_ok(fp, config.download_dir)
     }
-    # Если записанный файл пропал с диска (песню удалили вручную) — один раз пишем в logs.txt.
     state = read_state()
     missing_logged = state.get("missing_logged") if isinstance(state.get("missing_logged"), dict) else {}
     missing_now: dict[str, str] = {}
@@ -2027,16 +1688,12 @@ def scan_once(
             if pkey in missing_logged:
                 continue
             title = downloaded_titles.get(key, key[1])
-            log_activity(f"Удалена песня: [{key[0]}] {title} — файл пропал с диска ({fp or 'путь не указан'})")
-            logger.info("  [%s] %s — файл пропал с диска, перекачаю", key[0], title)
+            log_activity(f"Удалена song: [{key[0]}] {title} — file пропал с диска ({fp or 'path не указан'})")
+            logger.info("  [%s] %s — file пропал с диска, перекачаю", key[0], title)
             missing_now[pkey] = fp
     if missing_now:
         _mark_missing_logged(missing_now)
 
-    # Постоянные и временные ошибки. Раньше ЛЮБАЯ ошибка после 5 попыток
-    # навсегда попадала в failed; теперь временные (HTTP 500 и т. п.) из
-    # старых записей возвращаются в очередь, а в failed остаются только
-    # действительно постоянные (слишком длинный трек, «No songs found»).
     failed_state = state.get("failed") if isinstance(state.get("failed"), dict) else {}
     failed_state = {k: v for k, v in failed_state.items() if isinstance(v, dict)}
     failed_before = dict(failed_state)
@@ -2048,14 +1705,12 @@ def scan_once(
             migrated_to_queue += 1
     if migrated_to_queue:
         logger.info(
-            "  Возвращаю в очередь %s трек(ов) с временными ошибками (раньше они ошибочно считались «нельзя скачать»).",
+            "  Возвращаю в очередь %s track(ов) с temporary errorми (раньше они ошибочно считались «нельзя скачать»).",
             migrated_to_queue,
         )
     for pkey, entry in failed_state.items():
         entry["kind"] = "permanent"
 
-    # Имена файлов, уже занятые скачанными треками в каждой папке:
-    # {папка: {имя_файла_в_нижнем_регистре: url}}.
     claimed_names: dict[str, dict[str, str]] = {}
     for key in downloaded_ok:
         folder_key, url_key = key
@@ -2065,11 +1720,6 @@ def scan_once(
             claimed_names.setdefault(folder_key, {})[name] = url_key
 
     def collect(token_value: str, allow_refresh: bool) -> dict:
-        """Получает треки выбранных плейлистов и планирует, что качать.
-
-        allow_refresh=True — при TokenExpired не помечаем плейлисты упавшими,
-        а возвращаем refresh_needed, чтобы перезапросить токен через браузер.
-        """
         client = app.SpotifyClient(token_value)
         new_sections_local: dict[str, dict[str, str]] = {}
         failed_keys_local: set[str] = set()
@@ -2089,10 +1739,10 @@ def scan_once(
                 warnings_local.append(f"[{playlist.name}] токен доступа истёк")
                 logger.error("  [%s] токен доступа истёк", playlist.name)
                 continue
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 failed_keys_local.add(key)
-                warnings_local.append(f"[{playlist.name}] не удалось получить треки: {exc}")
-                logger.error("  [%s] не удалось получить треки: %s", playlist.name, exc)
+                warnings_local.append(f"[{playlist.name}] failed получить trackи: {exc}")
+                logger.error("  [%s] failed получить trackи: %s", playlist.name, exc)
                 continue
 
             track_map: dict[str, str] = {}
@@ -2107,18 +1757,12 @@ def scan_once(
                 if not baseline and track.url not in old_tracks:
                     fresh_local.append(_candidate(folder, track))
                     fresh_count += 1
-                # Скачанным считается только то, что есть в «Скачанные песни.txt»
-                # (и файл на месте). Всё остальное — к скачиванию, даже если
-                # в папке уже лежит файл с таким именем: он будет заменён.
                 if (folder, track.url) in downloaded_ok:
                     continue
                 pkey = f"{folder}|{track.url}"
                 if pkey in failed_state:
                     continue
                 cand = _candidate(folder, track)
-                # Дубликат имени внутри одной папки/плейлиста: если такой файл
-                # уже занят другим треком (или его занял предыдущий трек из
-                # этого же списка) — второй раз не скачиваем.
                 fname = filename_for_candidate(cand["file_title"]).lower()
                 existing_url = folder_claims.get(fname)
                 if existing_url and existing_url != track.url:
@@ -2135,10 +1779,10 @@ def scan_once(
                 missing_count += 1
             new_sections_local[folder] = track_map
             if fresh_count:
-                logger.info("  [%s] новых треков: %s", playlist.name, fresh_count)
+                logger.info("  [%s] новых tracks: %s", playlist.name, fresh_count)
             if missing_count:
                 logger.info(
-                    "  [%s] к скачиванию (ещё нет в «Скачанные песни.txt»): %s", playlist.name, missing_count
+                    "  [%s] к download (ещё нет в «downloaded_songs.txt»): %s", playlist.name, missing_count
                 )
         return {
             "refresh_needed": False,
@@ -2157,15 +1801,15 @@ def scan_once(
             playlists, token, from_cache = request_playlists(force_browser=True)
         except _SpotifyBusy:
             summary["busy"] = True
-            summary["error"] = "Spotify сейчас занят (открыто окно выбора плейлистов)"
-            logger.info("  %s — проверка повторится чуть позже.", summary["error"])
+            summary["error"] = "Spotify is busy (playlist selection window is open)"
+            logger.info("  %s — check повторится чуть позже.", summary["error"])
             return summary
         except app.UserCancelled as exc:
             summary["error"] = f"вход отменён: {exc}"
             logger.warning("  %s", summary["error"])
             return finish()
-        except Exception as exc:  # noqa: BLE001
-            summary["error"] = f"не удалось обновить токен Spotify: {exc}"
+        except Exception as exc:
+            summary["error"] = f"failed обновить токен Spotify: {exc}"
             logger.error("  %s", summary["error"])
             return finish()
         collected = collect(token, allow_refresh=False)
@@ -2177,15 +1821,12 @@ def scan_once(
     warnings: list[str] = collected["warnings"]
     duplicates: dict[str, dict] = collected["duplicates"]
 
-    # Ни один плейлист не удалось получить — файлы не трогаем.
     if failed_keys and len(failed_keys) == len(chosen):
-        summary["error"] = warnings[0] if warnings else "не удалось получить треки выбранных плейлистов"
+        summary["error"] = warnings[0] if warnings else "failed получить trackи выбранных playlists"
         summary["warnings"] = warnings
         logger.error("  %s", summary["error"])
         return finish()
 
-    # Упавшие плейлисты оставляем как было (из «Старых песен»),
-    # чтобы в следующем цикле их треки не считались новыми.
     for playlist in chosen:
         key = playlist_key(playlist)
         if key in failed_keys:
@@ -2193,7 +1834,6 @@ def scan_once(
             if folder in old_sections:
                 new_sections[folder] = old_sections[folder]
 
-    # Песни, которые были в плейлисте на прошлой проверке и исчезли из него, — в logs.txt.
     if not baseline:
         for folder, old_tracks in old_sections.items():
             current_tracks = new_sections.get(folder)
@@ -2201,11 +1841,9 @@ def scan_once(
                 continue
             for url, title in old_tracks.items():
                 if url not in current_tracks:
-                    log_activity(f"Удалена из плейлиста песня: [{folder}] {title} | {url}")
-                    logger.info("  [%s] песня убрана из плейлиста: %s", folder, title)
+                    log_activity(f"Удалена из playlist song: [{folder}] {title} | {url}")
+                    logger.info("  [%s] song убрана из playlist: %s", folder, title)
 
-    # Чистим «нельзя скачать» для плейлистов, которые удалось получить:
-    # если трек убрали из плейлиста или он уже скачан — забываем о нём.
     fetched_folders = {folders[playlist_key(pl)] for pl in chosen if playlist_key(pl) not in failed_keys}
     for pkey in list(failed_state):
         entry = failed_state[pkey]
@@ -2218,7 +1856,7 @@ def scan_once(
 
     for pkey, info in duplicates.items():
         logger.info(
-            "  [%s] %s — в этой папке уже есть трек с таким именем (%s), дубликат не скачиваю",
+            "  [%s] %s — в этой папке уже есть track с таким именем (%s), дубликат не скачиваю",
             info["folder"],
             info["title"],
             info["file"],
@@ -2233,24 +1871,21 @@ def scan_once(
     summary["unavailable"] = len(failed_state)
     summary["duplicates"] = len(duplicates)
 
-    # 1. Все найденные песни — в «Новые песни.txt».
     write_songs_file(
         NEW_SONGS_FILE,
         new_sections,
-        ["Новые песни — все песни из отслеживаемых плейлистов Spotify", f"Проверено: {checked_at}"],
+        ["New songs — все songs из отслеживаемых playlists Spotify", f"Checked: {checked_at}"],
     )
 
     old_header = [
-        "Старые песни — список с предыдущей проверки (с ним сравниваются новые песни)",
+        "Old songs — список с previous check (с ним сравниваются новые songs)",
         f"Обновлено: {checked_at}",
     ]
 
     if baseline:
         summary["baseline"] = True
-        logger.info("  Первая проверка: запомнил текущие песни (%s).", total_tracks)
+        logger.info("  Первая check: запомнил текущие songs (%s).", total_tracks)
 
-    # 2. Очередь: все песни, которых ещё нет в «Скачанные песни.txt»
-    #    (плюс оставшиеся с прошлых попыток из упавших плейлистов).
     state = read_state()
     old_pending = state.get("pending") if isinstance(state.get("pending"), dict) else {}
     failed_folders = {folders[playlist_key(pl)] for pl in chosen if playlist_key(pl) in failed_keys}
@@ -2264,16 +1899,12 @@ def scan_once(
             entry.setdefault("attempts", 0)
             entry.setdefault("added_at", checked_at)
         else:
-            # Освежаем название/исполнителя, чтобы .part после «Остановить»
-            # вычислялся по актуальному имени файла.
             entry["title"] = cand.get("title") or entry.get("title") or ""
             entry["file_title"] = cand.get("file_title") or entry.get("file_title") or entry.get("title") or ""
             entry["name"] = cand.get("name") or entry.get("name") or ""
             entry["artists"] = cand.get("artists") or entry.get("artists") or ""
         pending[pkey] = entry
         candidates.append(cand)
-    # Треки из плейлистов, которые сейчас не удалось получить, не теряем:
-    # если они были в очереди — оставляем и пробуем скачать.
     for pkey, entry in old_pending.items():
         if pkey in pending or not isinstance(entry, dict) or not entry.get("url"):
             continue
@@ -2308,12 +1939,12 @@ def scan_once(
     rate_limited = False
     if not candidates:
         summary["pending"] = len(pending)
-        logger.info("  Скачивать нечего: все песни уже в «Скачанные песни.txt».")
+        logger.info("  Download нечего: все songs уже в «downloaded_songs.txt».")
     else:
         progress = _new_progress(len(candidates), checked_at)
         _save_progress(progress)
         logger.info(
-            "  К скачиванию: %s (одновременно до %s).",
+            "  К download: %s (одновременно до %s).",
             len(candidates),
             max(1, min(MAX_DOWNLOAD_AT_ONCE, config.download_at_once)),
         )
@@ -2354,33 +1985,31 @@ def scan_once(
             except OSError:
                 pass
             summary["message"] = (
-                "Spotdown временно ограничил загрузки — повторю после "
+                "Spotdown временно ограничил downloads — повторю после "
                 + datetime.fromtimestamp(until).strftime("%H:%M")
             )
         if stats.get("window_closed"):
             summary["window_closed"] = True
             summary["message"] = (
-                "окно загрузчика Spotdown закрыто — проверка прервана, песни остались в очереди"
+                "downloader window Spotdown closed — check прервана, songs остались в очереди"
             )
         elif stats.get("abort_message") and not rate_limited:
             summary["message"] = str(stats["abort_message"])
         progress.update(active=False, current="", eta_seconds=0, updated_at=_now_text())
         _save_progress(progress)
 
-    # 3. После проверки старые заменяются новыми: в следующий раз сравниваем
-    #    со свежим списком.
     write_songs_file(OLD_SONGS_FILE, new_sections, old_header)
 
     if rate_limited:
         logger.warning(
-            "  Spotdown временно ограничил загрузки — %s трек(ов) осталось в очереди, %s.",
+            "  Spotdown временно ограничил downloads — %s track(ов) осталось в очереди, %s.",
             summary["pending"],
             summary.get("message") or "попробую в следующем цикле",
         )
     elif summary.get("message"):
         logger.warning("  %s", summary["message"])
     logger.info(
-        "Проверка завершена: новых %s, к скачиванию %s, скачано %s, уже было %s, ошибок %s, осталось скачать %s.",
+        "Check завершена: новых %s, к download %s, downloaded %s, уже было %s, ошибок %s, осталось скачать %s.",
         summary["new"],
         summary["to_download"],
         summary["downloaded"],
@@ -2390,13 +2019,7 @@ def scan_once(
     )
     return finish()
 
-# --------------------------------------------------------------------------
-# Трей-приложение
-# --------------------------------------------------------------------------
-
-
 def make_tray_icon(color: tuple[int, int, int]):
-    """Рисует иконку для трея: цветной круг с белой музыкальной нотой."""
     from PIL import Image, ImageDraw
 
     size = 64
@@ -2410,23 +2033,20 @@ def make_tray_icon(color: tuple[int, int, int]):
     draw.polygon([(35, 21), (48, 25), (48, 34), (35, 30)], fill=white)
     return image
 
-
 def _icon_font(size: int):
     from PIL import ImageFont
 
     for name in ("segoeuib.ttf", "arialbd.ttf", "seguisb.ttf", "arial.ttf"):
         try:
             return ImageFont.truetype(name, size)
-        except Exception:  # noqa: BLE001
+        except Exception:
             continue
     try:
         return ImageFont.load_default(size=size)
-    except Exception:  # noqa: BLE001
+    except Exception:
         return ImageFont.load_default()
 
-
 def make_progress_icon(done: int, total: int):
-    """Иконка загрузки: кольцо прогресса и число оставшихся песен в центре."""
     from PIL import Image, ImageDraw
 
     size = 64
@@ -2455,9 +2075,7 @@ def make_progress_icon(done: int, total: int):
     draw.text(((size - tw) / 2 - box[0], (size - th) / 2 - box[1]), text, font=font, fill=white)
     return image
 
-
 def make_done_icon():
-    """Иконка «готово»: зелёный круг с белой галочкой."""
     from PIL import Image, ImageDraw
 
     size = 64
@@ -2467,14 +2085,11 @@ def make_done_icon():
     draw.line([(15, 34), (27, 46), (49, 20)], fill=(255, 255, 255, 255), width=8, joint="curve")
     return image
 
-
 def _short(text, limit: int = 80) -> str:
     text = re.sub(r"\s+", " ", str(text or "")).strip()
     return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
 
-
 def _format_duration(seconds) -> str:
-    """«40 сек», «5 мин», «1 ч 20 мин»."""
     try:
         value = int(round(float(seconds)))
     except (TypeError, ValueError):
@@ -2487,7 +2102,6 @@ def _format_duration(seconds) -> str:
     hours, minutes = divmod(minutes, 60)
     return f"{hours} ч {minutes} мин"
 
-
 def _format_eta(seconds) -> str:
     try:
         value = float(seconds or 0)
@@ -2498,17 +2112,7 @@ def _format_eta(seconds) -> str:
     text = _format_duration(value)
     return f"~{text}" if text else ""
 
-
 class TrayApp:
-    """Иконка в системном трее. ПКМ: «Показать состояние», «Сейчас проверить»,
-    «Остановить», «Перезапустить» и «Закрыть». ЛКМ открывает окно состояния
-    с полным текстом (подсказка у иконки — короткая).
-
-    Сама иконка живёт в главном потоке (pystray), а планировщик в отдельном
-    потоке запускает проверку как дочерний процесс (watcher.py --worker).
-    Благодаря этому окно не подвисает, а «Закрыть» завершает и проверку
-    вместе с её Chrome.
-    """
 
     def __init__(self, logger: logging.Logger):
         self.logger = logger
@@ -2522,7 +2126,6 @@ class TrayApp:
         self._force = False
         self._next_check = 0.0
         self._last_allowed: Optional[str] = None
-        # Состояние иконки: idle / checking / downloading / done / error / waiting.
         self._mode = "idle"
         self._last: dict = {}
         self._last_downloaded = ""
@@ -2544,8 +2147,6 @@ class TrayApp:
         self._last_interval: Optional[int] = None
         self._last_finish = 0.0
 
-    # -------------------------- меню и жизненный цикл --------------------------
-
     def run(self) -> int:
         import pystray
 
@@ -2553,22 +2154,22 @@ class TrayApp:
         self._icons = {name: make_tray_icon(color) for name, color in ICON_COLORS.items()}
         self._icons["done"] = make_done_icon()
         menu = pystray.Menu(
-            pystray.MenuItem("Показать состояние", self._on_show_status, default=True),
-            pystray.MenuItem("Сейчас проверить", self._on_check_now, enabled=self._can_check),
-            pystray.MenuItem("Повторить неудачные", self._on_retry_failed, enabled=self._can_retry_failed),
+            pystray.MenuItem("Show status", self._on_show_status, default=True),
+            pystray.MenuItem("Check now", self._on_check_now, enabled=self._can_check),
+            pystray.MenuItem("Retry failures", self._on_retry_failed, enabled=self._can_retry_failed),
             pystray.MenuItem("Остановить", self._on_pause, enabled=self._can_pause),
-            pystray.MenuItem("Перезапустить", self._on_restart),
+            pystray.MenuItem("Restart", self._on_restart),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Показать окно загрузки", self._on_show_download_window),
-            pystray.MenuItem("Скрыть окно загрузки", self._on_hide_download_window),
+            pystray.MenuItem("Показать download window", self._on_show_download_window),
+            pystray.MenuItem("Скрыть download window", self._on_hide_download_window),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Открыть папку с музыкой", self._on_open_music_folder),
-            pystray.MenuItem("Открыть журнал", self._on_open_log),
+            pystray.MenuItem("Open music folder", self._on_open_music_folder),
+            pystray.MenuItem("Open log", self._on_open_log),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("Закрыть", self._on_close),
+            pystray.MenuItem("Close", self._on_close),
         )
-        self.icon = pystray.Icon("SpotifyWatcher", self._icons["idle"], "Spotify Watcher — запуск…", menu)
-        threading.Thread(target=self._schedule_loop, name="spotify-watcher-scheduler", daemon=True).start()
+        self.icon = pystray.Icon("SpotySync", self._icons["idle"], "SpotySync — запуск…", menu)
+        threading.Thread(target=self._schedule_loop, name="spotysync-scheduler", daemon=True).start()
         self.logger.info("Трей-приложение запущено (PID %s).", os.getpid())
         try:
             self.icon.run()
@@ -2591,7 +2192,6 @@ class TrayApp:
         return isinstance(failed_map, dict) and bool(failed_map)
 
     def _on_retry_failed(self, icon=None, item=None) -> None:
-        """Возвращает «нельзя скачать» обратно в очередь и запускает проверку."""
         moved = 0
 
         def mutate(state: dict) -> None:
@@ -2629,12 +2229,12 @@ class TrayApp:
         try:
             update_state(mutate)
         except OSError as exc:
-            self.logger.error("Не удалось вернуть неудачные песни в очередь: %s", exc)
+            self.logger.error("Не удалось вернуть неудачные songs в очередь: %s", exc)
             return
         if not moved:
             self._notify("Неудачных песен нет.")
             return
-        self.logger.info("Меню: «Повторить неудачные» — вернул в очередь %s песн(и).", moved)
+        self.logger.info("Меню: «Retry failures» — вернул в очередь %s песн(и).", moved)
         with self._lock:
             self._paused = False
             self._force = True
@@ -2647,22 +2247,22 @@ class TrayApp:
         self._notify(f"Вернул в очередь неудачных песен: {moved}. Проверяю…")
 
     def _on_show_download_window(self, icon=None, item=None) -> None:
-        self.logger.info("Меню: «Показать окно загрузки».")
+        self.logger.info("Меню: «Показать download window».")
         hwnd = show_any_download_window()
         if not hwnd:
-            self._notify("Окно загрузки сейчас не открыто — оно появляется во время скачивания.")
+            self._notify("Окно downloads сейчас не открыто — оно появляется во время скачивания.")
 
     def _on_hide_download_window(self, icon=None, item=None) -> None:
-        self.logger.info("Меню: «Скрыть окно загрузки».")
+        self.logger.info("Меню: «Скрыть download window».")
         hide_any_download_window()
 
     def _on_open_music_folder(self, icon=None, item=None) -> None:
         folder = load_config().download_dir
         try:
             folder.mkdir(parents=True, exist_ok=True)
-            os.startfile(str(folder))  # type: ignore[attr-defined]
-        except Exception as exc:  # noqa: BLE001
-            self.logger.error("Не удалось открыть папку с музыкой: %s", exc)
+            os.startfile(str(folder))
+        except Exception as exc:
+            self.logger.error("Не удалось открыть music folder: %s", exc)
             self._notify(f"Не удалось открыть папку: {exc}")
 
     def _on_open_log(self, icon=None, item=None) -> None:
@@ -2671,8 +2271,8 @@ class TrayApp:
             if not target.exists():
                 self._notify("Журнал пока пуст.")
                 return
-            os.startfile(str(target))  # type: ignore[attr-defined]
-        except Exception as exc:  # noqa: BLE001
+            os.startfile(str(target))
+        except Exception as exc:
             self.logger.error("Не удалось открыть журнал: %s", exc)
             self._notify(f"Не удалось открыть журнал: {exc}")
 
@@ -2680,24 +2280,22 @@ class TrayApp:
         if self.icon is not None:
             try:
                 self.icon.update_menu()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
-    def _notify(self, message: str, title: str = "Spotify Watcher") -> None:
-        """Всплывающее уведомление Windows (если иконка уже создана)."""
+    def _notify(self, message: str, title: str = "SpotySync") -> None:
         if self.icon is None:
             return
         try:
             self.icon.notify(message, title)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     def _notify_error(self, text: str) -> None:
-        """Уведомление об ошибке — не повторяет одно и то же сообщение подряд."""
         if text == self._notified_error:
             return
         self._notified_error = text
-        self._notify(f"Ошибка: {text}", "Spotify Watcher — ошибка")
+        self._notify(f"Ошибка: {text}", "SpotySync — error")
 
     def _on_check_now(self, icon=None, item=None) -> None:
         with self._lock:
@@ -2708,10 +2306,10 @@ class TrayApp:
         if was_paused:
             self._mode = "idle"
             self._notified_error = ""
-            self.logger.info("Меню: «Сейчас проверить» — продолжаю работу после остановки.")
+            self.logger.info("Меню: «Check now» — продолжаю работу после остановки.")
             self._notify("Продолжаю работу — проверяю Spotify.")
         else:
-            self.logger.info("Меню: «Сейчас проверить».")
+            self.logger.info("Меню: «Check now».")
         self._update_menu()
 
     def _on_pause(self, icon=None, item=None) -> None:
@@ -2726,10 +2324,10 @@ class TrayApp:
         self._error_text = ""
         self._refresh_ui()
         self._update_menu()
-        self._notify("Работа остановлена. Нажмите «Сейчас проверить», чтобы продолжить.", "Spotify Watcher — остановлено")
+        self._notify("Работа stopped. Нажмите «Check now», чтобы продолжить.", "SpotySync — остановлено")
 
     def _on_restart(self, icon=None, item=None) -> None:
-        self.logger.info("Меню: «Перезапустить».")
+        self.logger.info("Меню: «Restart».")
         self._kill_worker()
         _deactivate_progress()
         _remove_partial_files(load_config().download_dir)
@@ -2742,12 +2340,9 @@ class TrayApp:
         self._notified_error = ""
         self._refresh_ui()
         self._update_menu()
-        self._notify("Проверка перезапущена.")
-
-    # -------------------------- окно состояния (ЛКМ по иконке) --------------------------
+        self._notify("Check перезапущена.")
 
     def _status_snapshot(self) -> tuple[str, float]:
-        """(полный текст состояния для окна, доля прогресса 0..1)."""
         with self._lock:
             worker = self._worker
             running = worker is not None and worker.poll() is None
@@ -2763,21 +2358,21 @@ class TrayApp:
         fraction = 0.0
         if paused:
             lines.append("Статус: остановлено")
-            lines.append("Нажмите «Сейчас проверить», чтобы продолжить работу.")
+            lines.append("Нажмите «Check now», чтобы продолжить работу.")
         elif running and progress.get("active"):
             total = max(int(progress.get("total") or 0), 1)
             done = max(0, min(int(progress.get("done") or 0), total))
             fraction = done / total
-            lines.append(f"Статус: скачиваю песни — {done} из {total}")
+            lines.append(f"Статус: скачиваю songs — {done} из {total}")
             downloaded = int(progress.get("downloaded") or 0)
             skipped = int(progress.get("skipped") or 0)
             failed = int(progress.get("failed") or 0)
-            lines.append(f"Скачано новых: {downloaded} · пропущено: {skipped} · ошибок: {failed}")
+            lines.append(f"Downloaded новых: {downloaded} · пропущено: {skipped} · ошибок: {failed}")
             current = str(progress.get("current") or "")
             if current:
                 lines.append(f"Сейчас: {current}")
             if progress.get("rate_limited"):
-                lines.append("Spotdown временно ограничил загрузки — остальное в следующем цикле.")
+                lines.append("Spotdown временно ограничил downloads — остальное в следующем цикле.")
             else:
                 eta = _format_eta(progress.get("eta_seconds") or 0)
                 if eta:
@@ -2786,22 +2381,22 @@ class TrayApp:
             if workers > 1:
                 lines.append(f"Скачиваю одновременно: до {workers} песен")
             if needs_user:
-                lines.append("Нужно подтверждение «я не робот» в окне загрузчика — оно уже открыто.")
+                lines.append("Нужно подтверждение «я не робот» в окне downloaderа — оно уже открыто.")
         elif running:
             lines.append("Статус: проверяю Spotify…")
             if needs_login:
-                lines.append("Нужен вход в Spotify — откройте окно входа и войдите в аккаунт.")
+                lines.append("Нужен вход в Spotify — откройте окно входа и войдите в account.")
             else:
-                lines.append("Получаю список плейлистов и сравниваю песни.")
+                lines.append("Получаю список playlists и сравниваю songs.")
         else:
             lines.append("Статус: ожидаю следующую проверку")
             lines.append(self._next_check_text().capitalize() + ".")
         if last:
             lines.append("")
-            lines.append(f"Последняя проверка: {last.get('at', '—')}")
+            lines.append(f"Последняя check: {last.get('at', '—')}")
             lines.append(
-                f"Новых: {last.get('new', 0)} · к скачиванию: {last.get('to_download', 0)} · "
-                f"скачано: {last.get('downloaded', 0)} · ошибок: {last.get('failed', 0)}"
+                f"Новых: {last.get('new', 0)} · к download: {last.get('to_download', 0)} · "
+                f"downloaded: {last.get('downloaded', 0)} · ошибок: {last.get('failed', 0)}"
             )
             if last.get("duplicates"):
                 lines.append(f"Дубликатов в папке (не скачивались): {last['duplicates']}")
@@ -2815,38 +2410,37 @@ class TrayApp:
         lines.append(f"В очереди на скачивание: {len(pending)}")
         if failed_map:
             lines.append(f"Нельзя скачать (пропущено): {len(failed_map)}")
-            lines.append("Повторить их можно из меню трея: «Повторить неудачные».")
+            lines.append("Повторить их можно из меню трея: «Retry failures».")
         return "\n".join(lines), fraction
 
     def _on_show_status(self, icon=None, item=None) -> None:
         if self._status_window_open:
             return
         self._status_window_open = True
-        threading.Thread(target=self._status_window, name="spotify-watcher-status", daemon=True).start()
+        threading.Thread(target=self._status_window, name="spotysync-status", daemon=True).start()
 
     def _status_window(self) -> None:
         try:
             import tkinter as tk
             from tkinter import ttk
-        except Exception:  # noqa: BLE001
+        except Exception:
             self._status_window_open = False
             return
         try:
             root = tk.Tk()
-        except Exception:  # noqa: BLE001
+        except Exception:
             self._status_window_open = False
             return
-        root.title("Spotify Watcher")
+        root.title("SpotySync")
         root.geometry("560x460")
         root.minsize(460, 340)
         try:
             root.attributes("-topmost", True)
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         frame = ttk.Frame(root, padding=16)
         frame.pack(fill="both", expand=True)
-        ttk.Label(frame, text="Spotify Watcher", font=("Segoe UI", 13, "bold")).pack(anchor="w")
-        # Прокручиваемый текст состояния: длинные списки/сообщения не обрезаются.
+        ttk.Label(frame, text="SpotySync", font=("Segoe UI", 13, "bold")).pack(anchor="w")
         text_frame = ttk.Frame(frame)
         text_frame.pack(fill="both", expand=True, pady=(8, 8))
         body = tk.Text(
@@ -2876,7 +2470,7 @@ class TrayApp:
             self._status_window_open = False
             try:
                 root.destroy()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
 
         def refresh() -> None:
@@ -2890,30 +2484,30 @@ class TrayApp:
                 body.configure(state="disabled")
                 bar.config(value=int(round(max(0.0, min(fraction, 1.0)) * 100)))
                 root.after(1000, refresh)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 close()
 
         def act(callback):
             def run_action() -> None:
                 try:
                     callback()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
 
             return run_action
 
-        ttk.Button(buttons, text="Сейчас проверить", command=act(self._on_check_now)).pack(side="left")
+        ttk.Button(buttons, text="Check now", command=act(self._on_check_now)).pack(side="left")
         ttk.Button(buttons, text="Остановить", command=act(self._on_pause)).pack(side="left", padx=(8, 0))
-        ttk.Button(buttons, text="Перезапустить", command=act(self._on_restart)).pack(side="left", padx=(8, 0))
-        ttk.Button(buttons, text="Повторить неудачные", command=act(self._on_retry_failed)).pack(side="left", padx=(8, 0))
-        ttk.Button(buttons, text="Закрыть окно", command=close).pack(side="right")
+        ttk.Button(buttons, text="Restart", command=act(self._on_restart)).pack(side="left", padx=(8, 0))
+        ttk.Button(buttons, text="Retry failures", command=act(self._on_retry_failed)).pack(side="left", padx=(8, 0))
+        ttk.Button(buttons, text="Close окно", command=close).pack(side="right")
         root.protocol("WM_DELETE_WINDOW", close)
         refresh()
         root.mainloop()
         self._status_window_open = False
 
     def _on_close(self, icon=None, item=None) -> None:
-        self.logger.info("Меню: «Закрыть».")
+        self.logger.info("Меню: «Close».")
         self._stop.set()
         self._kill_worker()
         _deactivate_progress()
@@ -2921,10 +2515,8 @@ class TrayApp:
         if self.icon is not None:
             try:
                 self.icon.stop()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
-
-    # -------------------------- дочерний процесс проверки --------------------------
 
     def _spawn_worker(self):
         command = [str(_python_for_background()), str(BASE_DIR / "watcher.py"), "--worker"]
@@ -2960,7 +2552,7 @@ class TrayApp:
         if proc is not None:
             try:
                 proc.wait(timeout=3)
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
         if lock_pid and not is_pid_running(lock_pid):
             try:
@@ -2968,10 +2560,7 @@ class TrayApp:
             except OSError:
                 pass
 
-    # -------------------------- планировщик --------------------------
-
     def _apply_ui(self, mode: str, image, tooltip: str, icon_sig=None) -> None:
-        """Меняет иконку/подсказку, только если она реально изменилась."""
         if self.icon is None:
             return
         title = _short(tooltip, 120)
@@ -2983,27 +2572,27 @@ class TrayApp:
             self.icon.icon = image
             self.icon.title = title
             self.icon.update_menu()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     def _next_check_text(self) -> str:
         seconds = int(self._next_check - time.monotonic())
         if seconds <= 0:
             return "проверяю…"
-        return f"следующая проверка через {_format_duration(seconds)}"
+        return f"следующая check через {_format_duration(seconds)}"
 
     def _show_idle(self) -> None:
         last = self._last or {}
         next_text = self._next_check_text()
         if last.get("baseline") and not last.get("to_download") and not last.get("downloaded"):
-            text = f"Spotify Watcher — запомнил {last.get('total', 0)} песен · {next_text}"
+            text = f"SpotySync — запомнил {last.get('total', 0)} песен · {next_text}"
         elif last:
-            text = f"Spotify Watcher — новых {last.get('new', 0)}, скачано {last.get('downloaded', 0)}"
+            text = f"SpotySync — новых {last.get('new', 0)}, downloaded {last.get('downloaded', 0)}"
             if last.get("pending"):
                 text += f", осталось {last['pending']}"
             text += f" · {next_text}"
         else:
-            text = f"Spotify Watcher — работает · {next_text}"
+            text = f"SpotySync — running · {next_text}"
         self._apply_ui("idle", self._icons["idle"], text, "idle")
 
     def _show_done(self) -> None:
@@ -3012,36 +2601,35 @@ class TrayApp:
         pending = int(last.get("pending") or 0)
         parts = []
         if downloaded:
-            parts.append(f"скачано {downloaded}")
+            parts.append(f"downloaded {downloaded}")
         if pending:
             parts.append(f"осталось {pending}")
-        text = "Spotify Watcher — готово: " + ", ".join(parts or ["0"])
+        text = "SpotySync — ready: " + ", ".join(parts or ["0"])
         text += f" · {self._next_check_text()}"
         self._apply_ui("done", self._icons["done"], text, "done")
 
     def _show_error(self) -> None:
-        text = f"Spotify Watcher — ошибка: {_short(self._error_text, 45)}"
+        text = f"SpotySync — error: {_short(self._error_text, 45)}"
         self._apply_ui("error", self._icons["error"], text, "error")
 
     def _show_waiting(self) -> None:
         last = self._last or {}
         message = str(last.get("message") or "").strip()
         if message:
-            text = f"Spotify Watcher — {_short(message, 80)}"
+            text = f"SpotySync — {_short(message, 80)}"
         else:
-            text = "Spotify Watcher — жду выбора плейлистов…"
+            text = "SpotySync — жду выбора playlists…"
         self._apply_ui("waiting", self._icons["waiting"], text, ("waiting", text))
 
     def _show_paused(self) -> None:
         self._apply_ui(
             "paused",
             self._icons["paused"],
-            "Spotify Watcher — остановлено (нажмите — подробности)",
+            "SpotySync — остановлено (нажмите — подробности)",
             "paused",
         )
 
     def _refresh_ui(self) -> None:
-        """Обновляет иконку и подсказку по текущему состоянию проверки/загрузки."""
         if self.icon is None:
             return
         now = time.monotonic()
@@ -3065,7 +2653,7 @@ class TrayApp:
                 parts = [f"Скачиваю {number}/{total}"]
                 downloaded = int(progress.get("downloaded") or 0)
                 if downloaded:
-                    parts.append(f"готово {downloaded}")
+                    parts.append(f"ready {downloaded}")
                 if eta and not progress.get("rate_limited"):
                     parts.append(f"осталось {eta}")
                 key = (done, total)
@@ -3077,16 +2665,15 @@ class TrayApp:
                     self._progress_icons[key] = image
                 self._mode = "downloading"
                 self._apply_ui(
-                    "downloading", image, "Spotify Watcher — " + " · ".join(parts), ("progress", done, total)
+                    "downloading", image, "SpotySync — " + " · ".join(parts), ("progress", done, total)
                 )
-                # Уведомление о начале новой загрузки (один раз на партию песен).
                 batch_key = (str(progress.get("started_at") or ""), total)
                 if self._notified_total_key != batch_key:
                     self._notified_total_key = batch_key
-                    self._notify(f"Начинаю скачивать песни: {total} шт.")
+                    self._notify(f"Начинаю скачивать songs: {total} шт.")
                 return
             self._mode = "checking"
-            self._apply_ui("checking", self._icons["busy"], "Spotify Watcher — проверяю Spotify…", "checking")
+            self._apply_ui("checking", self._icons["busy"], "SpotySync — проверяю Spotify…", "checking")
             return
 
         if paused:
@@ -3095,8 +2682,7 @@ class TrayApp:
             return
 
         if self._mode == "checking" or self._mode == "downloading":
-            # Процесс проверки уже завершился, а итог ещё не обработан — покажем «проверяю».
-            self._apply_ui("checking", self._icons["busy"], "Spotify Watcher — проверяю Spotify…", "checking")
+            self._apply_ui("checking", self._icons["busy"], "SpotySync — проверяю Spotify…", "checking")
         elif self._mode == "error":
             self._show_error()
         elif self._mode == "waiting":
@@ -3109,12 +2695,11 @@ class TrayApp:
             self._show_idle()
 
     def _check_runtime_flags(self, state: dict) -> None:
-        """Уведомления о том, что загрузчику/входу нужен пользователь (во время проверки)."""
         if state.get("needs_login") and not self._notified_login:
             self._notified_login = True
             self._notify(
-                "Нужен вход в Spotify: откройте окно входа и войдите в аккаунт.",
-                "Spotify Watcher — нужен вход",
+                "Нужен вход в Spotify: откройте окно входа и войдите в account.",
+                "SpotySync — нужен вход",
             )
         user_action = state.get("needs_user_action")
         if isinstance(user_action, dict):
@@ -3122,8 +2707,8 @@ class TrayApp:
             if stamp != self._notified_user_action:
                 self._notified_user_action = stamp
                 self._notify(
-                    "Spotdown просит подтвердить, что вы не робот. Окно загрузчика уже открыто — поставьте галочку.",
-                    "Spotify Watcher — нужна проверка",
+                    "Spotdown просит подтвердить, что вы не робот. Окно downloaderа уже открыто — поставьте галочку.",
+                    "SpotySync — нужна check",
                 )
 
     def _on_worker_finished(self, returncode: int) -> None:
@@ -3132,11 +2717,10 @@ class TrayApp:
         interval = max(int(config.interval or DEFAULT_INTERVAL), MIN_INTERVAL)
         self._last_finish = now
         if returncode == 2:
-            # Профиль Spotify занят окном «Поменять песни» — попробуем чуть позже.
             self._next_check = now + 10
             self._mode = "waiting"
             self._error_text = ""
-            self.logger.info("Проверка отложена: открыто окно выбора плейлистов.")
+            self.logger.info("Check отложена: playlist selection window is open.")
             self._refresh_ui()
             return
 
@@ -3155,7 +2739,7 @@ class TrayApp:
 
         if returncode != 0 and not error_text:
             self._mode = "error"
-            self._error_text = f"ошибка проверки (код {returncode}), смотрите watcher.log"
+            self._error_text = f"error проверки (код {returncode}), смотрите watcher.log"
             self._next_check = now + min(interval, 300)
             self._notify_error(self._error_text)
         elif error_text:
@@ -3163,15 +2747,14 @@ class TrayApp:
             self._error_text = error_text
             self._notify_error(self._error_text)
         elif last.get("waiting"):
-            # allowed пуст — это не ошибка, просто ждём выбора плейлистов.
             self._mode = "waiting"
             self._error_text = ""
             self._notified_error = ""
             if not self._notified_waiting:
                 self._notified_waiting = True
                 self._notify(
-                    "Плейлисты не выбраны. Запустите «Поменять песни.bat», чтобы выбрать, что отслеживать.",
-                    "Spotify Watcher — жду выбора плейлистов",
+                    "No playlists selected. Run «choose_playlists.bat», чтобы выбрать, что отслеживать.",
+                    "SpotySync — жду выбора playlists",
                 )
         elif last.get("offline"):
             self._mode = "waiting"
@@ -3180,7 +2763,7 @@ class TrayApp:
             self._next_check = now + min(interval, OFFLINE_RETRY_SECONDS)
             if not self._notified_offline:
                 self._notified_offline = True
-                self._notify("Нет подключения к интернету — проверю позже.", "Spotify Watcher — нет сети")
+                self._notify("Нет подключения к internetу — проверю позже.", "SpotySync — нет сети")
         elif last.get("rate_limited"):
             self._mode = "waiting"
             self._error_text = ""
@@ -3192,8 +2775,8 @@ class TrayApp:
             if until and until != self._notified_rate_limit_until:
                 self._notified_rate_limit_until = until
                 self._notify(
-                    message or "Spotdown временно ограничил загрузки — попробую позже.",
-                    "Spotify Watcher — лимит Spotdown",
+                    message or "Spotdown временно ограничил downloads — попробую позже.",
+                    "SpotySync — лимит Spotdown",
                 )
         else:
             self._notified_waiting = False
@@ -3210,9 +2793,9 @@ class TrayApp:
             if window_closed and not self._notified_window_closed:
                 self._notified_window_closed = True
                 self._notify(
-                    "Окно загрузчика Spotdown было закрыто — проверка прервана. "
+                    "Окно downloaderа Spotdown было closed — check прервана. "
                     "Песни остались в очереди, попробую в следующий раз.",
-                    "Spotify Watcher — окно загрузки закрыто",
+                    "SpotySync — download window closed",
                 )
             if not window_closed:
                 self._notified_window_closed = False
@@ -3221,14 +2804,14 @@ class TrayApp:
                 tail = " Скачиваю то, чего ещё нет на диске." if int(last.get("to_download") or 0) else ""
                 self._notify(
                     f"Первый запуск: запомнил {last.get('total', 0)} песен.{tail}",
-                    "Spotify Watcher — первый запуск",
+                    "SpotySync — первый запуск",
                 )
             if downloaded > 0 or skipped > 0:
                 self._mode = "done"
                 self._done_until = now + DONE_ICON_SECONDS
                 pieces = []
                 if downloaded > 0:
-                    pieces.append(f"скачано новых песен: {downloaded}")
+                    pieces.append(f"downloaded new songs: {downloaded}")
                 if skipped > 0:
                     pieces.append(f"уже было на диске: {skipped}")
                 if duplicates > 0:
@@ -3238,25 +2821,25 @@ class TrayApp:
                 if failed > 0:
                     pieces.append(f"не скачалось: {failed}")
                 if window_closed:
-                    pieces.append("окно загрузки было закрыто")
+                    pieces.append("download window было closed")
                 if downloaded > 0 and pending == 0 and failed == 0:
-                    title = "Spotify Watcher — всё скачано"
+                    title = "SpotySync — всё downloaded"
                 elif pending > 0:
-                    title = "Spotify Watcher — загрузка завершена"
+                    title = "SpotySync — download завершена"
                 else:
-                    title = "Spotify Watcher"
+                    title = "SpotySync"
                 self._notify(", ".join(pieces), title)
             elif pending > 0 and failed > 0 and not window_closed:
                 self._mode = "idle"
                 self._notify(
-                    f"Не удалось скачать песни (осталось {pending}). Попробую в следующем цикле.",
-                    "Spotify Watcher — ошибка загрузки",
+                    f"Не удалось скачать songs (осталось {pending}). Попробую в следующем цикле.",
+                    "SpotySync — error downloads",
                 )
             else:
                 self._mode = "idle"
         self._refresh_ui()
         self.logger.info(
-            "Проверка завершена (код %s), следующая через %s сек.",
+            "Check завершена (код %s), следующая через %s сек.",
             returncode,
             max(0, int(self._next_check - time.monotonic())),
         )
@@ -3268,7 +2851,6 @@ class TrayApp:
                 config = load_config()
                 interval = max(int(config.interval or DEFAULT_INTERVAL), MIN_INTERVAL)
 
-                # Если в settings.ini поменяли интервал — пересчитываем ближайшую проверку.
                 if self._last_interval is None:
                     self._last_interval = interval
                 elif interval != self._last_interval:
@@ -3280,9 +2862,6 @@ class TrayApp:
                             self._next_check = now + interval
                     self.logger.info("Интервал проверки изменён: %s сек.", interval)
 
-                # Если в settings.ini поменяли allowed (например, через «Поменять песни.bat») —
-                # проверяем сразу, но с небольшой задержкой: файл могут переписывать
-                # в несколько приёмов, и не хочется запускать проверку на полпути.
                 if self._last_allowed is None:
                     self._last_allowed = config.allowed_raw
                 elif config.allowed_raw != self._last_allowed:
@@ -3293,7 +2872,7 @@ class TrayApp:
                     if not self._paused:
                         with self._lock:
                             self._force = True
-                        self.logger.info("Настройки изменены (allowed = %s) — запускаю проверку.", config.allowed_raw or "—")
+                        self.logger.info("Settings изменены (allowed = %s) — запускаю проверку.", config.allowed_raw or "—")
 
                 finished = None
                 with self._lock:
@@ -3320,37 +2899,34 @@ class TrayApp:
                 if should_start:
                     self._mode = "checking"
                 self._refresh_ui()
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:
                 self.logger.exception("Ошибка планировщика: %s", exc)
                 time.sleep(2)
             self._stop.wait(0.5)
 
-
 def run_tray() -> int:
     _redirect_streams_to_log()
     logger = get_logger(console=False)
-    if not acquire_pid_lock(LOCK_FILE, logger, "Spotify Watcher"):
+    if not acquire_pid_lock(LOCK_FILE, logger, "SpotySync"):
         return 0
     try:
         return TrayApp(logger).run()
-    except Exception as exc:  # noqa: BLE001
-        logger.exception("Трей-приложение не смогло запуститься: %s", exc)
+    except Exception as exc:
+        logger.exception("Трей-приложение could notло запуститься: %s", exc)
         return 1
     finally:
         release_pid_lock(LOCK_FILE)
 
-
 def run_worker() -> int:
-    """Одна проверка в отдельном процессе (запускается трей-приложением)."""
     _redirect_streams_to_log()
     logger = get_logger(console=False)
-    if not acquire_pid_lock(WORKER_LOCK_FILE, logger, "Проверка Spotify"):
+    if not acquire_pid_lock(WORKER_LOCK_FILE, logger, "Check Spotify"):
         return 0
     try:
         try:
             summary = scan_once(logger=logger)
-        except Exception as exc:  # noqa: BLE001
-            logger.exception("Непредвиденная ошибка проверки: %s", exc)
+        except Exception as exc:
+            logger.exception("Непредвиденная error проверки: %s", exc)
             return 1
         if summary.get("busy"):
             return 2
@@ -3358,14 +2934,12 @@ def run_worker() -> int:
     finally:
         release_pid_lock(WORKER_LOCK_FILE)
 
-
 def start_tray_process() -> tuple[bool, str]:
-    """Запускает трей-приложение в фоне (без окна) и ждёт появления watcher.lock."""
     if is_running():
         return True, f"уже запущено (PID {read_pid_file(LOCK_FILE)})"
     script = BASE_DIR / "watcher.py"
     if not script.exists():
-        return False, f"не найден {script}"
+        return False, f"not found {script}"
     command = [str(_python_for_background()), str(script), "--tray"]
     kwargs = dict(
         cwd=str(BASE_DIR),
@@ -3385,16 +2959,14 @@ def start_tray_process() -> tuple[bool, str]:
     try:
         subprocess.Popen(command, **kwargs)
     except OSError as exc:
-        return False, f"не удалось запустить процесс: {exc}"
+        return False, f"failed to start процесс: {exc}"
     for _ in range(100):
         time.sleep(0.1)
         if is_running():
             return True, f"запущено (PID {read_pid_file(LOCK_FILE)})"
     return False, "процесс запущен, но не отметился в watcher.lock — смотрите watcher.log"
 
-
 def stop_running() -> tuple[bool, bool]:
-    """Останавливает трей-приложение и текущую проверку. Возвращает (трей, проверка)."""
     tray_pid = read_pid_file(LOCK_FILE)
     worker_pid = read_pid_file(WORKER_LOCK_FILE)
     tray_was = bool(tray_pid and is_pid_running(tray_pid))
@@ -3414,31 +2986,21 @@ def stop_running() -> tuple[bool, bool]:
                 pass
     return tray_was, worker_was
 
-
-# --------------------------------------------------------------------------
-# Автозапуск Windows
-# --------------------------------------------------------------------------
-
-
 def autostart_command() -> str:
     return f'"{_python_for_background()}" "{BASE_DIR / "watcher.py"}" --tray'
 
-
-def _clear_startup_approved_disabled() -> None:
-    """Убирает флаг «отключено» из Диспетчера задач (StartupApproved\\Run).
-
-    Windows хранит там отдельно от Run признак, включён ли автозапуск.
-    Если стоит 03 00 00 00 — запись в Run есть, но при входе ничего не
-    запускается. Удаление значения возвращает автозапуск в включённое состояние.
-    """
+def _delete_reg_value(key_path: str, name: str) -> bool:
     import winreg
 
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, STARTUP_APPROVED_KEY, 0, winreg.KEY_SET_VALUE) as key:
-            winreg.DeleteValue(key, AUTOSTART_NAME)
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
+            winreg.DeleteValue(key, name)
+        return True
     except OSError:
-        pass
+        return False
 
+def _clear_startup_approved_disabled(name: str = AUTOSTART_NAME) -> None:
+    _delete_reg_value(STARTUP_APPROVED_KEY, name)
 
 def autostart_disabled_by_windows() -> bool:
     if os.name != "nt":
@@ -3452,7 +3014,6 @@ def autostart_disabled_by_windows() -> bool:
         return False
     return isinstance(value, (bytes, bytearray)) and len(value) >= 1 and value[0] == 3
 
-
 def install_autostart() -> bool:
     if os.name != "nt":
         return False
@@ -3464,26 +3025,22 @@ def install_autostart() -> bool:
     except OSError:
         return False
     _clear_startup_approved_disabled()
+    for legacy_name in LEGACY_AUTOSTART_NAMES:
+        _delete_reg_value(RUN_KEY, legacy_name)
+        _clear_startup_approved_disabled(legacy_name)
     return autostart_installed()
-
 
 def remove_autostart() -> bool:
     if os.name != "nt":
         return False
-    import winreg
 
-    removed = False
-    try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
-            winreg.DeleteValue(key, AUTOSTART_NAME)
-        removed = True
-    except FileNotFoundError:
-        removed = False
-    except OSError:
-        removed = False
+    removed = _delete_reg_value(RUN_KEY, AUTOSTART_NAME)
     _clear_startup_approved_disabled()
+    for legacy_name in LEGACY_AUTOSTART_NAMES:
+        if _delete_reg_value(RUN_KEY, legacy_name):
+            removed = True
+        _clear_startup_approved_disabled(legacy_name)
     return removed
-
 
 def autostart_installed() -> bool:
     if os.name != "nt":
@@ -3497,14 +3054,7 @@ def autostart_installed() -> bool:
     except FileNotFoundError:
         return False
 
-
-# --------------------------------------------------------------------------
-# «Поменять песни» — окно выбора плейлистов
-# --------------------------------------------------------------------------
-
-
 def _initial_selected_numbers(playlists, allowed_raw: str, state: dict) -> set[int]:
-    """Какие плейлисты отметить в окне выбора при открытии."""
     raw = (allowed_raw or "").strip()
     if state.get("allowed_signature") == raw and state.get("selected") and not state.get("all"):
         keys = set(state["selected"].keys())
@@ -3515,9 +3065,7 @@ def _initial_selected_numbers(playlists, allowed_raw: str, state: dict) -> set[i
     wanted = set(numbers)
     return {p.number for p in playlists if p.number in wanted}
 
-
 def save_playlist_choice(chosen) -> str:
-    """Записывает выбранные плейлисты в settings.ini (allowed) и watcher_state.json."""
     chosen_sorted = sorted(chosen, key=lambda p: p.number)
     numbers = [p.number for p in chosen_sorted]
     raw = ", ".join(str(n) for n in numbers)
@@ -3538,25 +3086,23 @@ def save_playlist_choice(chosen) -> str:
     update_state(mutate)
     return raw
 
-
 def run_chooser() -> int:
-    """Графическое окно: вход в Spotify, список плейлистов с галочками, «Далее»."""
     app.setup_console()
     ensure_settings_file()
     try:
         import tkinter as tk
         from tkinter import messagebox, ttk
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"Не удалось открыть графическое окно (tkinter): {exc}")
         return 1
 
     try:
         root = tk.Tk()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"Не удалось открыть графическое окно: {exc}")
         return 1
 
-    root.title("Spotify Watcher — поменять песни")
+    root.title("SpotySync — поменять songs")
     root.geometry("680x640")
     root.minsize(560, 440)
 
@@ -3567,7 +3113,7 @@ def run_chooser() -> int:
     container = ttk.Frame(root, padding=16)
     container.pack(fill="both", expand=True)
 
-    title = ttk.Label(container, text="Выбор плейлистов Spotify", font=("Segoe UI", 14, "bold"))
+    title = ttk.Label(container, text="Выбор playlists Spotify", font=("Segoe UI", 14, "bold"))
     title.pack(anchor="w")
     status = ttk.Label(container, text="Подключаюсь к Spotify…", wraplength=620, justify="left")
     status.pack(anchor="w", pady=(6, 10))
@@ -3589,7 +3135,7 @@ def run_chooser() -> int:
     def _on_mousewheel(event):
         try:
             canvas.yview_scroll(int(-event.delta / 120), "units")
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     root.bind_all("<MouseWheel>", _on_mousewheel)
@@ -3617,7 +3163,7 @@ def run_chooser() -> int:
             if pending_id is not None:
                 try:
                     root.after_cancel(pending_id)
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
                 after_ids[key] = None
 
@@ -3625,7 +3171,7 @@ def run_chooser() -> int:
         _cancel_after()
         try:
             root.destroy()
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
 
     def _update_hint() -> None:
@@ -3653,7 +3199,7 @@ def run_chooser() -> int:
         if state["loading"]:
             status.config(
                 text="Идёт подключение к Spotify — подождите немного. "
-                "Если открылось окно входа, войдите в аккаунт (или закройте окно входа, чтобы отменить)."
+                "Если открылось окно входа, войдите в account (или закройте окно входа, чтобы отменить)."
             )
             return
         state["done"] = True
@@ -3663,13 +3209,13 @@ def run_chooser() -> int:
     def _show_error(message: str) -> None:
         state["loading"] = False
         state["done"] = True
-        status.config(text="Не удалось получить плейлисты Spotify.")
+        status.config(text="Не удалось получить playlists Spotify.")
         hint.config(text="")
         result["code"] = 1
         _cancel_after()
         try:
-            messagebox.showerror("Spotify Watcher", message, parent=root)
-        except Exception:  # noqa: BLE001
+            messagebox.showerror("SpotySync", message, parent=root)
+        except Exception:
             print(f"Ошибка: {message}")
         _close_window()
 
@@ -3677,7 +3223,7 @@ def run_chooser() -> int:
         state["loading"] = False
         state["playlists"] = list(playlists)
         if not playlists:
-            _show_error("Плейлистов не найдено.")
+            _show_error("Плейлистов not foundо.")
             return
         config = load_config()
         selected_numbers = _initial_selected_numbers(playlists, config.allowed_raw, read_state())
@@ -3702,27 +3248,27 @@ def run_chooser() -> int:
             return
         chosen = [p for p in state["playlists"] if state["vars"][p.number].get()]
         if not chosen:
-            messagebox.showwarning("Ничего не выбрано", "Отметьте хотя бы один плейлист.", parent=root)
+            messagebox.showwarning("Ничего не выбрано", "Отметьте хотя бы один playlist.", parent=root)
             return
         try:
             raw = save_playlist_choice(chosen)
         except OSError as exc:
-            messagebox.showerror("Ошибка", f"Не удалось сохранить настройки: {exc}", parent=root)
+            messagebox.showerror("Ошибка", f"Не удалось сохранить settings: {exc}", parent=root)
             return
         state["done"] = True
         result["code"] = 0
         print(f"  Сохранено: {app.playlists_word(len(chosen))} (allowed = {raw}).")
-        print("  Если утилита запущена, она проверит выбранные плейлисты в ближайшее время.")
+        print("  Если утилита запущена, она проверит selected playlists в ближайшее время.")
         try:
             messagebox.showinfo(
-                "Готово",
+                "Ready",
                 f"Сохранено: {app.playlists_word(len(chosen))}.\n\n"
                 f"allowed = {raw}\n\n"
                 "Изменения подхватятся автоматически: при следующей проверке "
                 "или сразу, если утилита уже запущена.",
                 parent=root,
             )
-        except Exception:  # noqa: BLE001
+        except Exception:
             pass
         _close_window()
 
@@ -3745,7 +3291,7 @@ def run_chooser() -> int:
             load_queue.put(("ok", playlists))
         except app.UserCancelled as exc:
             load_queue.put(("error", f"Вход отменён: {exc}"))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             load_queue.put(("error", str(exc)))
         finally:
             lock.release()
@@ -3772,7 +3318,7 @@ def run_chooser() -> int:
         root.lift()
         root.attributes("-topmost", True)
         after_ids["topmost"] = root.after(600, lambda: root.attributes("-topmost", False))
-    except Exception:  # noqa: BLE001
+    except Exception:
         pass
     try:
         root.mainloop()
@@ -3780,68 +3326,57 @@ def run_chooser() -> int:
         result["code"] = 1
     return result["code"]
 
-
-# --------------------------------------------------------------------------
-# Команды
-# --------------------------------------------------------------------------
-
-
 def is_configured() -> bool:
     return bool(read_setting("allowed", "").strip())
-
 
 def cmd_start() -> int:
     app.setup_console()
     try:
-        import pystray  # noqa: F401
-        from PIL import Image  # noqa: F401
-    except Exception as exc:  # noqa: BLE001
-        print(f"  Не установлены зависимости для трея (pystray, Pillow): {exc}")
-        print("  Запустите «Установка.bat» или выполните: pip install -r requirements.txt")
+        import pystray
+        from PIL import Image
+    except Exception as exc:
+        print(f"  Не установлены dependencies для трея (pystray, Pillow): {exc}")
+        print("  Run «install.bat» или выполните: pip install -r requirements.txt")
         return 1
     ok, message = start_tray_process()
     if ok:
-        print(f"  Spotify Watcher запущен: {message}")
-        print("  Иконка — в системном трее. ПКМ по ней: «Сейчас проверить», «Повторить неудачные»,")
-        print("  «Остановить», «Перезапустить», «Показать/скрыть окно загрузки», «Открыть папку с музыкой», «Открыть журнал» и «Закрыть».")
+        print(f"  SpotySync запущен: {message}")
+        print("  Иконка — в системном трее. ПКМ по ней: «Check now», «Retry failures»,")
+        print("  «Остановить», «Restart», «Show/hide download window», «Open music folder», «Open log» и «Close».")
         if not autostart_installed() or autostart_disabled_by_windows():
-            print("  Автозапуск выключен. Чтобы включить его, запустите «Установка.bat».")
+            print("  Autostart выключен. Чтобы enable его, run «install.bat».")
         return 0
-    print(f"  Не удалось запустить Spotify Watcher: {message}")
+    print(f"  Не удалось запустить SpotySync: {message}")
     return 1
-
 
 def cmd_choose() -> int:
     app.setup_console()
     ensure_settings_file()
     return run_chooser()
 
-
 def cmd_install_autostart() -> int:
     app.setup_console()
     ok = install_autostart()
     if ok:
-        print("  Автозапуск включён: утилита будет запускаться вместе с Windows.")
+        print("  Autostart включён: утилита будет запускаться вместе с Windows.")
         print(f"  Команда: {autostart_command()}")
         return 0
-    print("  Не удалось включить автозапуск (это возможно только в Windows).")
+    print("  Не удалось enable autostart (это возможно только в Windows).")
     return 1
-
 
 def cmd_uninstall() -> int:
     app.setup_console()
     tray_was, worker_was = stop_running()
     removed = remove_autostart()
     print()
-    print("  Удаление Spotify Watcher")
-    print(f"  Автозапуск: {'удалён' if removed else 'не был установлен'}")
+    print("  Удаление SpotySync")
+    print(f"  Autostart: {'удалён' if removed else 'не был установлен'}")
     print(f"  Трей-приложение: {'остановлено' if tray_was else 'не запущено'}")
     if worker_was:
-        print("  Текущая проверка: остановлена")
-    print("  Настройки, текстовые файлы, скачанная музыка и сессия Spotify не удалялись.")
+        print("  Текущая check: stopped")
+    print("  Settings, текстовые fileы, скачанная музыка и session Spotify не удалялись.")
     print()
     return 0
-
 
 def cmd_status() -> int:
     app.setup_console()
@@ -3862,19 +3397,19 @@ def cmd_status() -> int:
     tray_pid = read_pid_file(LOCK_FILE)
     worker_pid = read_pid_file(WORKER_LOCK_FILE)
     print()
-    print("  Spotify Watcher — состояние")
+    print("  SpotySync — состояние")
     print(f"  Настроен: {'да' if is_configured() else 'нет'}")
     print(f"  allowed: {config.allowed_raw or '(пусто)'}")
     print(f"  Плейлистов выбрано: {len(selected) if selected else ('все' if state.get('all') else 0)}")
     print(f"  Папка для музыки: {config.download_dir}")
     print(f"  Интервал проверки: {config.interval} сек.")
     print(
-        f"  «Новые песни»: {count(new_songs)}; «Старые песни»: {count(old_songs)}; "
-        f"«Скачанные песни»: {len(downloaded)} (из {len(downloaded_entries)} записей)"
+        f"  «New songs»: {count(new_songs)}; «Old songs»: {count(old_songs)}; "
+        f"«Downloaded songs»: {len(downloaded)} (из {len(downloaded_entries)} записей)"
     )
     print(f"  Осталось скачать (в очереди): {len(pending)}")
     if failed_state:
-        print(f"  Нельзя скачать (пропущено): {len(failed_state)} (повторить: меню трея «Повторить неудачные»)")
+        print(f"  Нельзя скачать (пропущено): {len(failed_state)} (повторить: меню трея «Retry failures»)")
     rate_until = int(state.get("rate_limited_until") or 0)
     if rate_until > time.time():
         print(f"  Лимит Spotdown до: {datetime.fromtimestamp(rate_until).strftime('%Y-%m-%d %H:%M')}")
@@ -3887,31 +3422,30 @@ def cmd_status() -> int:
             pass
     if last:
         if last.get("error"):
-            print(f"  Последняя проверка: {last.get('at', '—')} — ошибка: {last.get('error')}")
+            print(f"  Последняя check: {last.get('at', '—')} — error: {last.get('error')}")
         else:
             line = (
-                f"  Последняя проверка: {last.get('at', '—')} — новых {last.get('new', 0)}, "
-                f"скачано {last.get('downloaded', 0)}, осталось скачать {last.get('pending', 0)}"
+                f"  Последняя check: {last.get('at', '—')} — новых {last.get('new', 0)}, "
+                f"downloaded {last.get('downloaded', 0)}, осталось скачать {last.get('pending', 0)}"
             )
             if last.get("duplicates"):
                 line += f", дубликатов пропущено {last.get('duplicates')}"
             print(line)
             if last.get("message"):
                 print(f"  Примечание: {last['message']}")
-    print(f"  Трей-приложение: {'работает (PID ' + str(tray_pid) + ')' if is_pid_running(tray_pid) else 'не запущено'}")
-    print(f"  Проверка сейчас: {'идёт (PID ' + str(worker_pid) + ')' if is_pid_running(worker_pid) else 'не идёт'}")
+    print(f"  Трей-приложение: {'running (PID ' + str(tray_pid) + ')' if is_pid_running(tray_pid) else 'не запущено'}")
+    print(f"  Check сейчас: {'идёт (PID ' + str(worker_pid) + ')' if is_pid_running(worker_pid) else 'не идёт'}")
     if autostart_installed() and not autostart_disabled_by_windows():
         autostart_text = "включён"
     elif autostart_installed():
-        autostart_text = "выключен (отключён в Диспетчере задач — запустите «Установка.bat»)"
+        autostart_text = "выключен (отключён в Диспетчере задач — run «install.bat»)"
     else:
         autostart_text = "выключен"
-    print(f"  Автозапуск: {autostart_text}")
+    print(f"  Autostart: {autostart_text}")
     print(f"  Лог: {LOG_FILE}")
     print(f"  Журнал песен: {ACTIVITY_LOG_FILE}")
     print()
     return 0
-
 
 def cmd_scan_once() -> int:
     app.setup_console()
@@ -3921,9 +3455,7 @@ def cmd_scan_once() -> int:
         return 1
     return 0
 
-
 def cmd_doctor() -> int:
-    """Проверяет окружение, настройки, файлы и доступность сервисов."""
     app.setup_console()
     config = load_config()
     state = read_state()
@@ -3941,21 +3473,21 @@ def cmd_doctor() -> int:
         print(f"  [FAIL] {text}")
 
     print()
-    print("  Spotify Watcher — диагностика")
+    print("  SpotySync — диагностика")
     print(f"  Python: {sys.version.split()[0]} ({sys.executable})")
     for module_name, package in (("playwright", "playwright"), ("requests", "requests"), ("pystray", "pystray"), ("PIL", "Pillow")):
         try:
             __import__(module_name)
             ok(f"Модуль {package} установлен")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             bad(f"Модуль {package} не установлен: {exc}")
 
     if SETTINGS_FILE.exists():
         ok(f"settings.ini найден (allowed = {config.allowed_raw or '—'}, интервал {config.interval} сек., одновременно {config.download_at_once})")
     else:
-        bad("settings.ini не найден — запустите «Поменять песни.bat»")
+        bad("settings.ini not found — run «choose_playlists.bat»")
     if not config.allowed_raw.strip():
-        warn("allowed пуст — утилита будет ждать выбора плейлистов (это не ошибка)")
+        warn("allowed пуст — утилита будет ждать выбора playlists (это не error)")
 
     try:
         config.download_dir.mkdir(parents=True, exist_ok=True)
@@ -3968,7 +3500,7 @@ def cmd_doctor() -> int:
 
     try:
         state_ok = isinstance(read_json(STATE_FILE, {}), dict)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         state_ok = False
         bad(f"watcher_state.json повреждён: {exc}")
     if state_ok:
@@ -3976,26 +3508,26 @@ def cmd_doctor() -> int:
         failed_map = state.get("failed") if isinstance(state.get("failed"), dict) else {}
         ok(f"watcher_state.json читается: в очереди {len(pending)}, нельзя скачать {len(failed_map)}")
     if not DOWNLOADED_SONGS_FILE.exists():
-        warn("«Скачанные песни.txt» ещё не создан")
+        warn("«downloaded_songs.txt» ещё не создан")
 
     entries = read_downloaded_entries(DOWNLOADED_SONGS_FILE)
     broken = [key for key, fp in entries.items() if not downloaded_file_ok(fp, config.download_dir)]
     if broken:
-        warn(f"В «Скачанные песни.txt» {len(broken)} записей без целого mp3 на диске — они будут перекачаны")
+        warn(f"В «downloaded_songs.txt» {len(broken)} записей без целого mp3 на диске — они будут перекачаны")
     else:
-        ok(f"Все записи «Скачанные песни.txt» указывают на целые mp3 ({len(entries)})")
+        ok(f"Все записи «downloaded_songs.txt» указывают на целые mp3 ({len(entries)})")
 
     if internet_available():
         ok("Интернет доступен (Spotify/Spotdown отвечают)")
     else:
-        warn("Интернет недоступен или сервисы не отвечают — проверка будет отложена")
+        warn("Интернет недоступен или сервисы не отвечают — check будет отложена")
 
     tray_pid = read_pid_file(LOCK_FILE)
     worker_pid = read_pid_file(WORKER_LOCK_FILE)
     browser_pid = read_pid_file(BROWSER_LOCK_FILE)
-    print(f"  Трей: {'работает (PID ' + str(tray_pid) + ')' if is_pid_running(tray_pid) else 'не запущен'}")
-    print(f"  Проверка: {'идёт (PID ' + str(worker_pid) + ')' if is_pid_running(worker_pid) else 'не идёт'}")
-    print(f"  Браузер (выбор плейлистов): {'занят (PID ' + str(browser_pid) + ')' if is_pid_running(browser_pid) else 'свободен'}")
+    print(f"  Трей: {'running (PID ' + str(tray_pid) + ')' if is_pid_running(tray_pid) else 'не запущен'}")
+    print(f"  Check: {'идёт (PID ' + str(worker_pid) + ')' if is_pid_running(worker_pid) else 'не идёт'}")
+    print(f"  Браузер (выбор playlists): {'занят (PID ' + str(browser_pid) + ')' if is_pid_running(browser_pid) else 'свободен'}")
     for path in (LOG_FILE, CONSOLE_LOG_FILE, ACTIVITY_LOG_FILE):
         if path.exists():
             try:
@@ -4007,23 +3539,22 @@ def cmd_doctor() -> int:
     if problems:
         print(f"  Найдено проблем: {problems}. Подробности — в watcher.log.")
     else:
-        print("  Серьёзных проблем не найдено.")
+        print("  Серьёзных проблем not foundо.")
     print()
     return 1 if problems else 0
 
-
 def main(argv: Optional[list[str]] = None) -> int:
-    parser = argparse.ArgumentParser(description="Spotify Watcher")
+    parser = argparse.ArgumentParser(description="SpotySync")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--start", action="store_true", help="запустить утилиту (иконка в трее)")
     group.add_argument("--tray", action="store_true", help="трей-приложение (внутренний режим)")
-    group.add_argument("--worker", action="store_true", help="одна проверка без окна (внутренний режим)")
-    group.add_argument("--scan-once", action="store_true", help="одна проверка с выводом в консоль")
-    group.add_argument("--choose", action="store_true", help="выбрать плейлисты в графическом окне")
-    group.add_argument("--install-autostart", action="store_true", help="включить автозапуск")
-    group.add_argument("--uninstall", action="store_true", help="остановить и убрать из автозапуска")
-    group.add_argument("--status", action="store_true", help="показать состояние")
-    group.add_argument("--doctor", action="store_true", help="проверить окружение и доступность сервисов")
+    group.add_argument("--worker", action="store_true", help="одна check без окна (внутренний режим)")
+    group.add_argument("--scan-once", action="store_true", help="одна check с выводом в консоль")
+    group.add_argument("--choose", action="store_true", help="выбрать playlists в графическом окне")
+    group.add_argument("--install-autostart", action="store_true", help="enable autostart")
+    group.add_argument("--uninstall", action="store_true", help="stop и убрать из autostartа")
+    group.add_argument("--status", action="store_true", help="show состояние")
+    group.add_argument("--doctor", action="store_true", help="проверить environment и availability сервисов")
     args = parser.parse_args(argv)
 
     if args.tray:
@@ -4042,13 +3573,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         return cmd_status()
     if args.doctor:
         return cmd_doctor()
-    # --start или запуск без аргументов
     return cmd_start()
-
 
 if __name__ == "__main__":
     try:
         sys.exit(main())
     except KeyboardInterrupt:
-        print("\nОтменено.")
+        print("\nCancelled.")
         sys.exit(130)

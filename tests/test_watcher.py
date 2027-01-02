@@ -1,5 +1,3 @@
-# -*- coding: utf-8 -*-
-"""Тесты Spotify Watcher: парсинг журнала, имена файлов, очередь загрузки, scan_once."""
 
 import logging
 import sys
@@ -17,16 +15,13 @@ import app
 import spotdown
 import watcher
 
-
 def make_mp3(path: Path, size: int = 20000, header: bytes = b"ID3") -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(header + b"\x00" * max(0, size - len(header)))
     return path
 
-
 class FakeDownloader:
-    """Заглушка SpotdownClient: поведение задаётся по url."""
 
     def __init__(self, behavior=None):
         self.behavior = behavior or {}
@@ -48,7 +43,6 @@ class FakeDownloader:
     def close(self):
         self.closed += 1
 
-
 class TempEnvTestCase(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -56,9 +50,9 @@ class TempEnvTestCase(unittest.TestCase):
         self.music = self.tmp / "music"
         self.music.mkdir()
         self.state_file = self.tmp / "watcher_state.json"
-        self.downloaded_file = self.tmp / "Скачанные песни.txt"
-        self.new_file = self.tmp / "Новые песни.txt"
-        self.old_file = self.tmp / "Старые песни.txt"
+        self.downloaded_file = self.tmp / "downloaded_songs.txt"
+        self.new_file = self.tmp / "new_songs.txt"
+        self.old_file = self.tmp / "old_songs.txt"
         self.activity_file = self.tmp / "logs.txt"
         self.log_file = self.tmp / "watcher.log"
         self.console_log = self.tmp / "watcher_console.log"
@@ -125,7 +119,6 @@ class TempEnvTestCase(unittest.TestCase):
                 client_factory=lambda lg, index=0: downloader,
             )
 
-
 class DownloadedLogParsingTests(TempEnvTestCase):
     def test_parse_old_absolute_line(self):
         line = (
@@ -181,11 +174,10 @@ class DownloadedLogParsingTests(TempEnvTestCase):
             )
         )
         text = self.downloaded_file.read_text(encoding="utf-8")
-        self.assertIn("# Скачанные песни", text)
+        self.assertIn("# Downloaded songs", text)
         entries = watcher.read_downloaded_entries()
         self.assertEqual(entries[("Mix", "https://open.spotify.com/track/1")], "Mix\\file.mp3")
         self.assertEqual(watcher._downloaded_titles()[("Mix", "https://open.spotify.com/track/1")], "Artist - Song | Remix")
-
 
 class TitleAndNameTests(unittest.TestCase):
     def test_clean_track_title_strips_site_suffixes(self):
@@ -210,10 +202,9 @@ class TitleAndNameTests(unittest.TestCase):
 
     def test_is_permanent_error(self):
         self.assertTrue(watcher.is_permanent_error("Spotdown ответил HTTP 404: No songs found"))
-        self.assertTrue(watcher.is_permanent_error("Трек слишком длинный"))
+        self.assertTrue(watcher.is_permanent_error("Трек too long"))
         self.assertFalse(watcher.is_permanent_error("Spotdown ответил HTTP 500"))
         self.assertFalse(watcher.is_permanent_error("таймаут сети"))
-
 
 class FileIntegrityTests(TempEnvTestCase):
     def test_downloaded_file_ok(self):
@@ -228,7 +219,7 @@ class FileIntegrityTests(TempEnvTestCase):
         self.assertFalse(watcher.downloaded_file_ok(str(small)))
         self.assertFalse(watcher.downloaded_file_ok(str(html)))
         self.assertFalse(watcher.downloaded_file_ok("Mix/missing.mp3", self.music))
-        self.assertFalse(watcher.downloaded_file_ok("Mix/good.mp3"))  # без download_dir относительный путь не найти
+        self.assertFalse(watcher.downloaded_file_ok("Mix/good.mp3"))
         self.assertFalse(watcher.downloaded_file_ok(""))
 
     def test_stored_download_path_relative(self):
@@ -263,7 +254,6 @@ class FileIntegrityTests(TempEnvTestCase):
         self.assertFalse(pending_part.exists())
         self.assertTrue(foreign.exists())
 
-
 class LogRotationTests(TempEnvTestCase):
     def test_rotate_log_file(self):
         path = self.tmp / "big.log"
@@ -280,7 +270,6 @@ class LogRotationTests(TempEnvTestCase):
         watcher.rotate_log_file(path, max_bytes=1000)
         self.assertEqual(path.read_text(encoding="utf-8"), "hello\n")
         self.assertFalse(path.with_name(path.name + ".1").exists())
-
 
 class SpotifyCacheTests(TempEnvTestCase):
     def test_cache_roundtrip_and_expiry(self):
@@ -302,7 +291,6 @@ class SpotifyCacheTests(TempEnvTestCase):
         self.assertEqual(target.read_text(encoding="utf-8"), "allowed = 1\n")
         leftovers = [p.name for p in self.tmp.iterdir() if p.name.endswith(".tmp")]
         self.assertEqual(leftovers, [])
-
 
 class DownloadCandidatesTests(TempEnvTestCase):
     def _cand(self, folder, url, title):
@@ -385,7 +373,7 @@ class DownloadCandidatesTests(TempEnvTestCase):
             self._cand("Mix", "https://open.spotify.com/track/3", "Artist - Three"),
         ]
         downloader = FakeDownloader(
-            {"https://open.spotify.com/track/1": spotdown.SpotdownWindowClosed("окно загрузчика Spotdown закрыто")}
+            {"https://open.spotify.com/track/1": spotdown.SpotdownWindowClosed("downloader window Spotdown closed")}
         )
         (pending, ok, failed, already, rate_limited), pending_map, failed_state, stats, progress = self._run(
             cands, downloader
@@ -397,7 +385,7 @@ class DownloadCandidatesTests(TempEnvTestCase):
         self.assertEqual(ok, 0)
         for entry in pending_map.values():
             self.assertEqual(int(entry.get("attempts") or 0), 0)
-        self.assertIn("окно загрузчика", stats["abort_message"])
+        self.assertIn("downloader window", stats["abort_message"])
 
     def test_rate_limit_sets_retry_after(self):
         cands = [
@@ -427,7 +415,7 @@ class DownloadCandidatesTests(TempEnvTestCase):
         self.assertEqual(len(downloader.calls), watcher.MAX_TRANSIENT_STREAK)
         self.assertEqual(len(pending_map), 5)
         self.assertEqual(failed_state, {})
-        self.assertIn("временные ошибки подряд", stats["abort_message"])
+        self.assertIn("временные errors подряд", stats["abort_message"])
 
     def test_eta_accounts_for_parallel_workers(self):
         cands = [
@@ -444,10 +432,7 @@ class DownloadCandidatesTests(TempEnvTestCase):
         )
         self.assertEqual(ok, 4)
         self.assertEqual(progress["workers"], 2)
-        # При 2 потоках среднее на песню = elapsed * workers / done, т.е. примерно
-        # время одной загрузки (~0.05 c), а не половина от него.
         self.assertGreaterEqual(progress["avg_seconds"], 0.04)
-
 
 class ScanOnceTests(TempEnvTestCase):
     def setUp(self):
@@ -475,8 +460,6 @@ class ScanOnceTests(TempEnvTestCase):
         self.assertTrue(self.new_file.exists())
         self.assertTrue(self.old_file.exists())
 
-        # Вторая проверка: токен берётся из кэша, браузер не запускается,
-        # уже скачанное не качается повторно.
         summary2 = self.run_scan([self.playlist], self.tracks, downloader, load_calls=load_calls)
         self.assertEqual(len(load_calls), 1)
         self.assertEqual(summary2["downloaded"], 0)
@@ -586,13 +569,13 @@ class ScanOnceTests(TempEnvTestCase):
 
     def test_window_closed_summary(self):
         downloader = FakeDownloader(
-            {self.t1.url: spotdown.SpotdownWindowClosed("окно загрузчика Spotdown закрыто")}
+            {self.t1.url: spotdown.SpotdownWindowClosed("downloader window Spotdown closed")}
         )
         summary = self.run_scan([self.playlist], {self.playlist.url: [self.t1, self.t3]}, downloader)
         self.assertTrue(summary["window_closed"])
         self.assertEqual(summary["error"], "")
         self.assertEqual(summary["pending"], 2)
-        self.assertIn("окно загрузчика", summary["message"])
+        self.assertIn("downloader window", summary["message"])
         self.assertEqual(len(downloader.calls), 1)
 
     def test_rate_limit_blocks_next_scan(self):
@@ -617,8 +600,6 @@ class ScanOnceTests(TempEnvTestCase):
     def test_token_expired_refreshes_via_browser(self):
         downloader = FakeDownloader()
         load_calls = []
-        # В кэше лежит устаревший токен: первая попытка идёт без браузера,
-        # получает TokenExpired и перезапрашивает токен через браузер.
         watcher.save_spotify_cache([self.playlist], "token-old")
 
         def fetch(client, playlist):
@@ -637,7 +618,6 @@ class ScanOnceTests(TempEnvTestCase):
         self.assertEqual(len(load_calls), 1)
         cache = watcher.read_state().get("spotify_cache") or {}
         self.assertEqual(cache.get("token"), "token-new")
-
 
 if __name__ == "__main__":
     unittest.main()

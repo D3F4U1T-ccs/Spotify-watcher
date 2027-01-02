@@ -1,5 +1,3 @@
-# -*- coding: utf-8 -*-
-"""Тесты вспомогательных функций spotdown.py (без запуска браузера)."""
 
 import sys
 import tempfile
@@ -11,7 +9,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import spotdown
-
 
 class ParseRetryAfterTests(unittest.TestCase):
     def test_seconds_from_message(self):
@@ -30,7 +27,6 @@ class ParseRetryAfterTests(unittest.TestCase):
     def test_nothing(self):
         self.assertEqual(spotdown.parse_retry_after(""), 0)
         self.assertEqual(spotdown.parse_retry_after("no limit info", {}), 0)
-
 
 class ExceptionTests(unittest.TestCase):
     def test_rate_limited_retry_after(self):
@@ -55,7 +51,6 @@ class ExceptionTests(unittest.TestCase):
             with self.assertRaises(spotdown.SpotdownCaptchaTimeout):
                 client._ensure_session(force=True)
         self.assertEqual(issue.call_count, 1)
-
 
 class Mp3ValidationTests(unittest.TestCase):
     def setUp(self):
@@ -88,7 +83,6 @@ class Mp3ValidationTests(unittest.TestCase):
 
     def test_missing_invalid(self):
         self.assertFalse(spotdown.is_valid_mp3_file(self.tmp / "nope.mp3"))
-
 
 if __name__ == "__main__":
     unittest.main()
